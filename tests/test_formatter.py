@@ -1,6 +1,8 @@
 """Unit tests for pure formatting and grouping domain functions."""
 
 from yt_transcriber.formatter import (
+    build_summary_card,
+    format_elapsed_time,
     format_timestamp,
     group_segments_into_paragraphs,
     normalize_upload_date,
@@ -27,6 +29,12 @@ def test_format_timestamp_over_one_hour() -> None:
 
 def test_format_timestamp_negative_clamped_to_zero() -> None:
     assert format_timestamp(-10.5) == "00:00"
+
+
+def test_format_elapsed_time() -> None:
+    assert format_elapsed_time(3.42) == "3.4s"
+    assert format_elapsed_time(125.0) == "2m 05s"
+    assert format_elapsed_time(3665.0) == "1h 01m 05s"
 
 
 def test_normalize_upload_date() -> None:
@@ -101,3 +109,43 @@ def test_render_markdown_includes_frontmatter_and_paragraphs() -> None:
     assert 'duration: "02:05"' in md
     assert "- **Idioma detectado:** pt (98.4%)" in md
     assert "[00:00] Bem-vindos à aula. Vamos começar o código." in md
+
+
+def test_build_summary_card_includes_metrics_and_paths() -> None:
+    metadata = VideoMetadata(
+        video_id="abc123xyz",
+        title="Vídeo de Teste",
+        channel="Canal Dev",
+        url="https://www.youtube.com/watch?v=abc123xyz",
+        duration_seconds=200,
+        upload_date="20261018",
+    )
+    result = TranscriptionResult(
+        segments=[
+            TranscriptSegment(start=0.0, end=10.0, text="Segmento 1."),
+            TranscriptSegment(start=10.0, end=20.0, text="Segmento 2."),
+        ],
+        language="pt",
+        language_probability=0.99,
+        model_name="base",
+    )
+
+    card = build_summary_card(
+        metadata=metadata,
+        result=result,
+        paragraph_count=1,
+        download_seconds=2.5,
+        transcription_seconds=100.0,
+        total_seconds=103.0,
+        markdown_path="D:/output/Vídeo de Teste.md",
+        audio_path="D:/output/Vídeo de Teste.m4a",
+    )
+
+    assert "RESUMO DA TRANSCRIÇÃO" in card
+    assert "Vídeo de Teste" in card
+    assert "03:20" in card
+    assert "pt (99.0%) | Modelo: base" in card
+    assert "1 blocos (2 segmentos)" in card
+    assert "(2.0x tempo real)" in card
+    assert "D:/output/Vídeo de Teste.md" in card
+    assert "D:/output/Vídeo de Teste.m4a" in card
