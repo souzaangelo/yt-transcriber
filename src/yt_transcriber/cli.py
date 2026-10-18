@@ -8,23 +8,28 @@ import time
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from yt_transcriber import __version__
 from yt_transcriber.downloader import (
     AudioDownloadError,
     download_audio,
     fetch_youtube_captions,
+    resolve_video_urls,
 )
 from yt_transcriber.formatter import (
+    build_batch_summary_card,
     build_initial_prompt,
     build_summary_card,
     format_elapsed_time,
     format_timestamp,
     group_segments_into_paragraphs,
     parse_output_formats,
+    parse_url_list,
     render_output,
     sanitize_filename,
 )
+from yt_transcriber.models import BatchItemResult
 from yt_transcriber.transcriber import (
     SUPPORTED_MODELS,
     TranscriptionError,
@@ -49,13 +54,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yt-transcriber",
         description=(
-            "Baixa o áudio de vídeos do YouTube e gera transcrições "
+            "Baixa o áudio de vídeos ou playlists do YouTube e gera transcrições "
             "usando IA local (faster-whisper) ou modo híbrido de legendas."
         ),
     )
     parser.add_argument(
-        "url",
-        help="URL do vídeo do YouTube para transcrever.",
+        "urls",
+        nargs="*",
+        help="Uma ou mais URLs de vídeos ou playlists do YouTube.",
+    )
+    parser.add_argument(
+        "--batch-file",
+        "-b",
+        type=Path,
+        default=None,
+        help="Arquivo de texto contendo uma URL por linha para processamento em lote.",
+    )
+    parser.add_argument(
+        "--no-playlist",
+        action="store_true",
+        help="Quando uma URL contém vídeo e playlist, processa apenas o vídeo único.",
     )
     parser.add_argument(
         "--model",
@@ -137,26 +155,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_cli(argv: Sequence[str] | None = None) -> int:
-    """Execute the CLI workflow and return an exit code."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    try:
-        output_formats = parse_output_formats(args.format)
-    except ValueError as exc:
-        print(f"Erro nos parâmetros de formato: {exc}", file=sys.stderr)
-        return 2
-
-    quiet: bool = bool(args.quiet)
-    show_progress: bool = (
-        not quiet and not bool(args.no_progress) and sys.stdout.isatty()
-    )
-
-    output_dir: Path = args.output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    workflow_start = time.perf_counter()
+def _process_single_video(
+    url: str,
+    args: argparse.Namespace,
+    output_formats: list[str],
+    output_dir: Path,
+    quiet: bool,
+    show_progress: bool,
+    shared_model_holder: list[Any],
+    is_batch: bool,
+) -> BatchItemResult:
+    """Process a single video URL and return a BatchItemResult."""
+    video_start = time.perf_counter()
 
     with tempfile.TemporaryDirectory(prefix="yt_transcriber_") as tmp_dir_name:
         tmp_dir = Path(tmp_dir_name)
@@ -170,21 +180,24 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         # Hybrid mode: attempt fast YouTube caption extraction first
         if args.hybrid and not args.keep_audio:
             _log_step(
-                f"[1/4] Modo híbrido: verificando legendas para {args.url} ...",
+                f"[1/4] Modo híbrido: verificando legendas para {url} ...",
                 quiet=quiet,
             )
             cap_start = time.perf_counter()
             try:
                 metadata, caption_result = fetch_youtube_captions(
-                    args.url,
+                    url,
                     preferred_lang=args.lang,
                 )
             except AudioDownloadError as exc:
-                print(
-                    f"{_now_stamp()} Erro ao consultar legendas: {exc}",
-                    file=sys.stderr,
+                msg = f"Erro ao consultar legendas: {exc}"
+                print(f"{_now_stamp()} {msg}", file=sys.stderr)
+                return BatchItemResult(
+                    url=url,
+                    success=False,
+                    elapsed_seconds=time.perf_counter() - video_start,
+                    error_message=str(exc),
                 )
-                return 1
             cap_elapsed = time.perf_counter() - cap_start
 
             if caption_result is not None:
@@ -213,13 +226,13 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         if result is None:
             # Step 1: Download audio and extract metadata
             _log_step(
-                f"[1/4] Extraindo metadados e baixando áudio: {args.url}",
+                f"[1/4] Extraindo metadados e baixando áudio: {url}",
                 quiet=quiet,
             )
             dl_start = time.perf_counter()
             try:
                 downloaded = download_audio(
-                    args.url,
+                    url,
                     tmp_dir,
                     show_progress=show_progress,
                 )
@@ -228,7 +241,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     f"{_now_stamp()} Erro ao baixar o áudio: {exc}",
                     file=sys.stderr,
                 )
-                return 1
+                return BatchItemResult(
+                    url=url,
+                    success=False,
+                    elapsed_seconds=time.perf_counter() - video_start,
+                    error_message=str(exc),
+                )
             dl_elapsed = time.perf_counter() - dl_start
 
             metadata = downloaded.metadata
@@ -240,25 +258,40 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 quiet=quiet,
             )
 
-            # Step 2: Load local Whisper model
-            _log_step(
-                f"[2/4] Carregando modelo Whisper '{args.model}' (CPU int8)...",
-                quiet=quiet,
-            )
-            model_start = time.perf_counter()
-            try:
-                whisper_model = load_whisper_model(model_name=args.model)
-            except TranscriptionError as exc:
-                print(
-                    f"{_now_stamp()} Erro ao carregar o modelo: {exc}",
-                    file=sys.stderr,
+            # Step 2: Load local Whisper model (cached across batch items)
+            if not shared_model_holder:
+                _log_step(
+                    f"[2/4] Carregando modelo Whisper '{args.model}' (CPU int8)...",
+                    quiet=quiet,
                 )
-                return 1
-            model_elapsed = time.perf_counter() - model_start
-            _log_step(
-                f"      Modelo pronto em {format_elapsed_time(model_elapsed)}",
-                quiet=quiet,
-            )
+                model_start = time.perf_counter()
+                try:
+                    loaded_model = load_whisper_model(model_name=args.model)
+                except TranscriptionError as exc:
+                    print(
+                        f"{_now_stamp()} Erro ao carregar o modelo: {exc}",
+                        file=sys.stderr,
+                    )
+                    return BatchItemResult(
+                        url=url,
+                        success=False,
+                        title=metadata.title,
+                        elapsed_seconds=time.perf_counter() - video_start,
+                        error_message=str(exc),
+                    )
+                model_elapsed = time.perf_counter() - model_start
+                shared_model_holder.append(loaded_model)
+                _log_step(
+                    f"      Modelo pronto em {format_elapsed_time(model_elapsed)}",
+                    quiet=quiet,
+                )
+            else:
+                _log_step(
+                    f"[2/4] Reutilizando modelo Whisper '{args.model}' em memória...",
+                    quiet=quiet,
+                )
+
+            whisper_model = shared_model_holder[0]
 
             # Build context prompt from video metadata unless disabled
             if args.no_auto_prompt:
@@ -289,7 +322,13 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     f"{_now_stamp()} Erro durante a transcrição: {exc}",
                     file=sys.stderr,
                 )
-                return 1
+                return BatchItemResult(
+                    url=url,
+                    success=False,
+                    title=metadata.title,
+                    elapsed_seconds=time.perf_counter() - video_start,
+                    error_message=str(exc),
+                )
             tr_elapsed = time.perf_counter() - tr_start
             _log_step(
                 f"      Transcrição concluída em {format_elapsed_time(tr_elapsed)}",
@@ -321,12 +360,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             shutil.copy2(downloaded.audio_path, saved_audio_path)
             saved_audio_str = str(saved_audio_path)
 
-        total_elapsed = time.perf_counter() - workflow_start
+        total_elapsed = time.perf_counter() - video_start
 
         if quiet:
             for path_str in saved_paths:
                 print(path_str)
-        else:
+        elif not is_batch:
             print()
             print(
                 build_summary_card(
@@ -341,7 +380,110 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 )
             )
 
-    return 0
+        return BatchItemResult(
+            url=url,
+            success=True,
+            title=metadata.title,
+            output_paths=tuple(saved_paths),
+            elapsed_seconds=total_elapsed,
+        )
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    """Execute the CLI workflow and return an exit code."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        output_formats = parse_output_formats(args.format)
+    except ValueError as exc:
+        print(f"Erro nos parâmetros de formato: {exc}", file=sys.stderr)
+        return 2
+
+    raw_urls: list[str] = list(args.urls or [])
+    if args.batch_file is not None:
+        batch_path: Path = args.batch_file
+        if not batch_path.exists():
+            print(
+                f"Arquivo de lote não encontrado: {batch_path}",
+                file=sys.stderr,
+            )
+            return 2
+        file_urls = parse_url_list(batch_path.read_text(encoding="utf-8"))
+        for u in file_urls:
+            if u not in raw_urls:
+                raw_urls.append(u)
+
+    if not raw_urls:
+        print(
+            "Erro: informe ao menos uma URL ou use --batch-file.",
+            file=sys.stderr,
+        )
+        return 2
+
+    quiet: bool = bool(args.quiet)
+    show_progress: bool = (
+        not quiet and not bool(args.no_progress) and sys.stdout.isatty()
+    )
+
+    # Expand playlists unless --no-playlist was requested
+    expanded_urls: list[str] = []
+    for raw_url in raw_urls:
+        try:
+            resolved = resolve_video_urls(
+                raw_url,
+                expand_playlist=not bool(args.no_playlist),
+            )
+        except AudioDownloadError as exc:
+            print(
+                f"{_now_stamp()} Erro ao expandir playlist '{raw_url}': {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        if len(resolved) > 1:
+            _log_step(
+                f"Playlist detectada ({len(resolved)} vídeos): {raw_url}",
+                quiet=quiet,
+            )
+        for video_url in resolved:
+            if video_url not in expanded_urls:
+                expanded_urls.append(video_url)
+
+    output_dir: Path = args.output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    is_batch = len(expanded_urls) > 1
+    shared_model_holder: list[Any] = []
+    batch_results: list[BatchItemResult] = []
+    batch_start = time.perf_counter()
+
+    for idx, video_url in enumerate(expanded_urls, start=1):
+        if is_batch and not quiet:
+            print()
+            _log_step(
+                f"=== Processando vídeo {idx}/{len(expanded_urls)}: {video_url} ===",
+                quiet=quiet,
+            )
+        item_res = _process_single_video(
+            url=video_url,
+            args=args,
+            output_formats=output_formats,
+            output_dir=output_dir,
+            quiet=quiet,
+            show_progress=show_progress,
+            shared_model_holder=shared_model_holder,
+            is_batch=is_batch,
+        )
+        batch_results.append(item_res)
+
+    total_batch_elapsed = time.perf_counter() - batch_start
+
+    if is_batch and not quiet:
+        print()
+        print(build_batch_summary_card(batch_results, total_batch_elapsed))
+
+    any_failed = any(not item.success for item in batch_results)
+    return 1 if any_failed else 0
 
 
 def main() -> None:

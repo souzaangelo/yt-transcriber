@@ -43,3 +43,15 @@ class TranscriptionResult:
     language: str
     language_probability: float
     model_name: str
+
+
+@dataclass(frozen=True)
+class BatchItemResult:
+    """Outcome of processing a single video URL within a batch or playlist run."""
+
+    url: str
+    success: bool
+    title: str | None = None
+    output_paths: tuple[str, ...] = ()
+    elapsed_seconds: float = 0.0
+    error_message: str | None = None

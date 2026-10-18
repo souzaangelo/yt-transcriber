@@ -19,14 +19,23 @@ uv sync
 
 ## Usage
 
-Transcribe a single YouTube video (defaults to `small` model, auto-detected language, automatic metadata context prompt, `int8` CPU quantization, and `./output` directory):
+Transcribe a single YouTube video, multiple URLs, or an entire playlist (defaults to `small` model, auto-detected language, automatic metadata context prompt, `int8` CPU quantization, and `./output` directory):
 
 ```bash
+# Single video
 uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID"
+
+# Playlist or multiple URLs
+uv run yt-transcriber "https://www.youtube.com/playlist?list=PLAYLIST_ID" --hybrid
+
+# Batch file (one URL per line)
+uv run yt-transcriber --batch-file urls.txt
 ```
 
 ### Options
 
+- `--batch-file`, `-b`: Path to a text file containing one video or playlist URL per line.
+- `--no-playlist`: When a URL contains both a video and a playlist (`watch?v=...&list=...`), transcribe only the single video.
 - `--model`, `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, `large-v3-turbo`). Default: `small`.
 - `--lang`, `-l`: Language code (e.g., `pt`, `en`). Default: auto-detect.
 - `--format`, `-f`: Output format(s), comma-separated (`md`, `txt`, `json`, `srt`, or `all`). Default: `md`.
@@ -37,7 +46,7 @@ uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID"
 - `--output-dir`, `-o`: Directory to save the generated files. Default: `./output`.
 - `--keep-audio`: Keep the downloaded audio file in the output directory after transcription.
 - `--no-progress`: Disable interactive progress bars while keeping timestamped step logs.
-- `--quiet`, `-q`: Suppress progress bars and intermediate logs, printing only the generated Markdown file path.
+- `--quiet`, `-q`: Suppress progress bars and intermediate logs, printing only the generated file paths.
 
 ## Development & Testing
 

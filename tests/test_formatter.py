@@ -5,14 +5,17 @@ import json
 import pytest
 
 from yt_transcriber.formatter import (
+    build_batch_summary_card,
     build_initial_prompt,
     build_summary_card,
+    extract_playlist_video_urls,
     format_elapsed_time,
     format_srt_timestamp,
     format_timestamp,
     group_segments_into_paragraphs,
     normalize_upload_date,
     parse_output_formats,
+    parse_url_list,
     parse_youtube_json3_subtitles,
     render_json,
     render_markdown,
@@ -23,6 +26,7 @@ from yt_transcriber.formatter import (
     select_best_subtitle_track,
 )
 from yt_transcriber.models import (
+    BatchItemResult,
     TranscriptionResult,
     TranscriptSegment,
     VideoMetadata,
@@ -378,3 +382,63 @@ def test_parse_youtube_json3_subtitles_deduplicates_consecutive_lines() -> None:
     assert segments[0].text == "Mesma linha"
     assert segments[1].text == "Outra linha"
     assert parse_youtube_json3_subtitles("{}") == []
+
+
+def test_parse_url_list_ignores_comments_and_deduplicates() -> None:
+    raw = """
+    # Lista de vídeos
+    https://www.youtube.com/watch?v=vid1
+
+    https://www.youtube.com/watch?v=vid2
+    https://www.youtube.com/watch?v=vid1
+    """
+    assert parse_url_list(raw) == [
+        "https://www.youtube.com/watch?v=vid1",
+        "https://www.youtube.com/watch?v=vid2",
+    ]
+
+
+def test_extract_playlist_video_urls_handles_entries_and_single_video() -> None:
+    playlist_info: dict[str, object] = {
+        "entries": [
+            {"id": "abc111", "url": "https://www.youtube.com/watch?v=abc111"},
+            {"id": "def222"},
+            None,
+        ]
+    }
+    assert extract_playlist_video_urls(
+        playlist_info, fallback_url="https://yt/list"
+    ) == [
+        "https://www.youtube.com/watch?v=abc111",
+        "https://www.youtube.com/watch?v=def222",
+    ]
+
+    single_info: dict[str, object] = {"webpage_url": "https://youtu.be/xyz999"}
+    assert extract_playlist_video_urls(
+        single_info, fallback_url="https://yt/fallback"
+    ) == ["https://youtu.be/xyz999"]
+
+
+def test_build_batch_summary_card_formats_success_and_failure() -> None:
+    items = [
+        BatchItemResult(
+            url="https://youtu.be/v1",
+            success=True,
+            title="Vídeo 1",
+            output_paths=("D:/out/Vídeo 1.md",),
+            elapsed_seconds=5.2,
+        ),
+        BatchItemResult(
+            url="https://youtu.be/v2",
+            success=False,
+            elapsed_seconds=1.1,
+            error_message="Vídeo privado",
+        ),
+    ]
+    card = build_batch_summary_card(items, total_seconds=6.3)
+    assert "RESUMO DO LOTE / PLAYLIST" in card
+    assert "Total de vídeos: 2" in card
+    assert "Sucesso:         1" in card
+    assert "Falhas:          1" in card
+    assert "[OK]   (1/2) Vídeo 1 (5.2s)" in card
+    assert "[ERRO] (2/2) https://youtu.be/v2 -> Vídeo privado" in card
