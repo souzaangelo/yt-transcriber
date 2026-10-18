@@ -30,6 +30,7 @@ uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID"
 - `--model`, `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, `large-v3-turbo`). Default: `small`.
 - `--lang`, `-l`: Language code (e.g., `pt`, `en`). Default: auto-detect.
 - `--format`, `-f`: Output format(s), comma-separated (`md`, `txt`, `json`, `srt`, or `all`). Default: `md`.
+- `--hybrid`: Try extracting existing YouTube captions first (manual or auto-generated) in a few seconds, falling back to local `faster-whisper` only if captions are unavailable.
 - `--prompt`: Additional context (`initial_prompt`) to guide Whisper's vocabulary.
 - `--no-auto-prompt`: Disable automatic injection of video title, tags, and description into `initial_prompt`.
 - `--hotwords`: Comma-separated list of domain terms/jargon to boost during transcription.
