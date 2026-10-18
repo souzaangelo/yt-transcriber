@@ -12,6 +12,7 @@ from pathlib import Path
 from yt_transcriber import __version__
 from yt_transcriber.downloader import AudioDownloadError, download_audio
 from yt_transcriber.formatter import (
+    build_initial_prompt,
     build_summary_card,
     format_elapsed_time,
     format_timestamp,
@@ -54,15 +55,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         "-m",
-        default="base",
+        default="small",
         choices=SUPPORTED_MODELS,
-        help="Tamanho do modelo Whisper local (padrão: base).",
+        help="Tamanho do modelo Whisper local (padrão: small).",
     )
     parser.add_argument(
         "--lang",
         "-l",
         default=None,
         help="Código do idioma (ex.: pt, en). Se omitido, detecta automaticamente.",
+    )
+    parser.add_argument(
+        "--prompt",
+        default=None,
+        help="Contexto adicional (initial_prompt) para guiar o vocabulário do Whisper.",
+    )
+    parser.add_argument(
+        "--no-auto-prompt",
+        action="store_true",
+        help="Desativa a injeção automática de título/tags do vídeo no prompt inicial.",
+    )
+    parser.add_argument(
+        "--hotwords",
+        default=None,
+        help=(
+            "Lista de termos/jargões separados por vírgula "
+            "para destacar na transcrição."
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -160,6 +179,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             quiet=quiet,
         )
 
+        # Build context prompt from video metadata unless disabled
+        if args.no_auto_prompt:
+            initial_prompt = args.prompt
+        else:
+            initial_prompt = build_initial_prompt(metadata, custom_prompt=args.prompt)
+
         # Step 3: Transcribe audio with VAD and progress bar
         _log_step(
             f"[3/4] Transcrevendo áudio (duração total: {duration_label})...",
@@ -171,6 +196,8 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 audio_path=downloaded.audio_path,
                 model_name=args.model,
                 language=args.lang,
+                initial_prompt=initial_prompt,
+                hotwords=args.hotwords,
                 show_progress=show_progress,
                 model=whisper_model,
             )
