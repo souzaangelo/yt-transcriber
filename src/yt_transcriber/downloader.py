@@ -96,6 +96,9 @@ def download_audio(
             f"Audio file was not created at expected path: {audio_path}"
         )
 
+    raw_tags = info.get("tags") or []
+    tags = tuple(str(tag).strip() for tag in raw_tags if str(tag).strip())
+
     metadata = VideoMetadata(
         video_id=str(info.get("id") or "unknown"),
         title=str(info.get("title") or "Untitled Video"),
@@ -103,6 +106,8 @@ def download_audio(
         url=str(info.get("webpage_url") or url),
         duration_seconds=int(info.get("duration") or 0),
         upload_date=str(info.get("upload_date") or ""),
+        tags=tags,
+        description=str(info.get("description") or ""),
     )
 
     return DownloadedAudio(metadata=metadata, audio_path=audio_path)

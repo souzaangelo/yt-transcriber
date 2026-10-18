@@ -19,7 +19,7 @@ uv sync
 
 ## Usage
 
-Transcribe a single YouTube video (defaults to `base` model, auto-detected language, `int8` CPU quantization, and `./output` directory):
+Transcribe a single YouTube video (defaults to `small` model, auto-detected language, automatic metadata context prompt, `int8` CPU quantization, and `./output` directory):
 
 ```bash
 uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID"
@@ -27,8 +27,11 @@ uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID"
 
 ### Options
 
-- `--model`, `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`). Default: `base`.
+- `--model`, `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, `large-v3-turbo`). Default: `small`.
 - `--lang`, `-l`: Language code (e.g., `pt`, `en`). Default: auto-detect.
+- `--prompt`: Additional context (`initial_prompt`) to guide Whisper's vocabulary.
+- `--no-auto-prompt`: Disable automatic injection of video title, tags, and description into `initial_prompt`.
+- `--hotwords`: Comma-separated list of domain terms/jargon to boost during transcription.
 - `--output-dir`, `-o`: Directory to save the generated Markdown file. Default: `./output`.
 - `--keep-audio`: Keep the downloaded audio file in the output directory after transcription.
 - `--no-progress`: Disable interactive progress bars while keeping timestamped step logs.
