@@ -1,13 +1,23 @@
 """Unit tests for pure formatting and grouping domain functions."""
 
+import json
+
+import pytest
+
 from yt_transcriber.formatter import (
     build_initial_prompt,
     build_summary_card,
     format_elapsed_time,
+    format_srt_timestamp,
     format_timestamp,
     group_segments_into_paragraphs,
     normalize_upload_date,
+    parse_output_formats,
+    render_json,
     render_markdown,
+    render_output,
+    render_srt,
+    render_txt,
     sanitize_filename,
 )
 from yt_transcriber.models import (
@@ -30,6 +40,12 @@ def test_format_timestamp_over_one_hour() -> None:
 
 def test_format_timestamp_negative_clamped_to_zero() -> None:
     assert format_timestamp(-10.5) == "00:00"
+
+
+def test_format_srt_timestamp() -> None:
+    assert format_srt_timestamp(0.0) == "00:00:00,000"
+    assert format_srt_timestamp(65.432) == "00:01:05,432"
+    assert format_srt_timestamp(3661.05) == "01:01:01,050"
 
 
 def test_format_elapsed_time() -> None:
@@ -134,6 +150,53 @@ def test_render_markdown_includes_frontmatter_and_paragraphs() -> None:
     assert "[00:00] Bem-vindos à aula. Vamos começar o código." in md
 
 
+def test_render_txt_srt_and_json_formats() -> None:
+    metadata = VideoMetadata(
+        video_id="abc123xyz",
+        title="Vídeo de Teste",
+        channel="Canal Dev",
+        url="https://www.youtube.com/watch?v=abc123xyz",
+        duration_seconds=12,
+        upload_date="20261018",
+        tags=("python", "ia"),
+    )
+    result = TranscriptionResult(
+        segments=[
+            TranscriptSegment(start=0.0, end=5.5, text="Bem-vindos à aula."),
+            TranscriptSegment(start=5.5, end=12.0, text="Vamos começar o código."),
+        ],
+        language="pt",
+        language_probability=0.984,
+        model_name="small",
+    )
+
+    txt = render_txt(result)
+    assert txt == "Bem-vindos à aula. Vamos começar o código.\n"
+
+    srt = render_srt(result)
+    assert "1\n00:00:00,000 --> 00:00:05,500\nBem-vindos à aula." in srt
+    assert "2\n00:00:05,500 --> 00:00:12,000\nVamos começar o código." in srt
+
+    raw_json = render_json(metadata, result)
+    parsed = json.loads(raw_json)
+    assert parsed["metadata"]["video_id"] == "abc123xyz"
+    assert parsed["metadata"]["tags"] == ["python", "ia"]
+    assert parsed["transcription"]["model"] == "small"
+    assert len(parsed["transcription"]["segments"]) == 2
+    assert len(parsed["transcription"]["paragraphs"]) == 1
+
+    assert render_output("txt", metadata, result) == txt
+    assert render_output("srt", metadata, result) == srt
+
+
+def test_parse_output_formats_valid_and_invalid() -> None:
+    assert parse_output_formats("md") == ["md"]
+    assert parse_output_formats("md, txt, json") == ["md", "txt", "json"]
+    assert parse_output_formats("all") == ["md", "txt", "json", "srt"]
+    with pytest.raises(ValueError, match="Formato inválido"):
+        parse_output_formats("md,pdf")
+
+
 def test_build_summary_card_includes_metrics_and_paths() -> None:
     metadata = VideoMetadata(
         video_id="abc123xyz",
@@ -160,7 +223,7 @@ def test_build_summary_card_includes_metrics_and_paths() -> None:
         download_seconds=2.5,
         transcription_seconds=100.0,
         total_seconds=103.0,
-        markdown_path="D:/output/Vídeo de Teste.md",
+        output_paths=["D:/output/Vídeo de Teste.md", "D:/output/Vídeo de Teste.json"],
         audio_path="D:/output/Vídeo de Teste.m4a",
     )
 
@@ -170,5 +233,6 @@ def test_build_summary_card_includes_metrics_and_paths() -> None:
     assert "pt (99.0%) | Modelo: base" in card
     assert "1 blocos (2 segmentos)" in card
     assert "(2.0x tempo real)" in card
-    assert "D:/output/Vídeo de Teste.md" in card
+    assert "Arquivo [1]:  D:/output/Vídeo de Teste.md" in card
+    assert "Arquivo [2]:  D:/output/Vídeo de Teste.json" in card
     assert "D:/output/Vídeo de Teste.m4a" in card
