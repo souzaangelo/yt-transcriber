@@ -4,6 +4,7 @@ import json
 import re
 
 from yt_transcriber.models import (
+    BatchItemResult,
     TranscriptionResult,
     TranscriptSegment,
     VideoMetadata,
@@ -184,21 +185,54 @@ def select_best_subtitle_track(
 ) -> tuple[str, str, bool] | None:
     """Select the best available YouTube subtitle track URL (preferring manual json3).
 
-    Returns a tuple `(url, language_code, is_auto_generated)` or `None` if no
-    suitable `json3` track is found.
+    Prioritizes `preferred_lang` when explicitly provided; otherwise prioritizes
+    the video's native language (`*-orig` or `video_lang`) before falling back
+    to Portuguese or English, avoiding YouTube auto-translated URLs (`tlang=`)
+    that frequently trigger HTTP 429 rate limits.
     """
     subs = subtitles or {}
     auto_subs = automatic_captions or {}
 
     candidate_langs: list[str] = []
-    for lang_candidate in (preferred_lang, video_lang, "pt", "pt-BR", "en"):
-        if lang_candidate and lang_candidate not in candidate_langs:
-            candidate_langs.append(lang_candidate)
+    if preferred_lang:
+        candidate_langs.append(preferred_lang)
+    else:
+        if video_lang:
+            base_lang = video_lang.split("-")[0]
+            for v_cand in (
+                f"{video_lang}-orig",
+                f"{base_lang}-orig",
+                video_lang,
+                base_lang,
+            ):
+                if v_cand not in candidate_langs:
+                    candidate_langs.append(v_cand)
+        for fallback in ("pt-orig", "pt", "pt-BR", "en-orig", "en"):
+            if fallback not in candidate_langs:
+                candidate_langs.append(fallback)
+        for key in auto_subs:
+            if key.lower().endswith("-orig") and key not in candidate_langs:
+                candidate_langs.append(key)
+
+    def _pick_json3_url(formats: list[dict[str, object]]) -> str | None:
+        # Prefer non-translated URLs (without 'tlang=') first
+        for fmt in formats:
+            url = fmt.get("url")
+            if (
+                fmt.get("ext") == "json3"
+                and isinstance(url, str)
+                and "tlang=" not in url
+            ):
+                return url
+        for fmt in formats:
+            url = fmt.get("url")
+            if fmt.get("ext") == "json3" and isinstance(url, str):
+                return url
+        return None
 
     def _find_json3_in_dict(
         tracks_by_lang: dict[str, list[dict[str, object]]],
     ) -> tuple[str, str] | None:
-        # 1. Exact or prefix match for candidate languages
         for target in candidate_langs:
             target_lower = target.lower()
             for key, formats in tracks_by_lang.items():
@@ -206,17 +240,14 @@ def select_best_subtitle_track(
                 if key_lower == target_lower or key_lower.startswith(
                     f"{target_lower}-"
                 ):
-                    for fmt in formats:
-                        if fmt.get("ext") == "json3" and isinstance(
-                            fmt.get("url"), str
-                        ):
-                            return str(fmt["url"]), key
-        # 2. If no preferred language was forced, fall back to the first available json3
+                    picked = _pick_json3_url(formats)
+                    if picked is not None:
+                        return picked, key
         if not preferred_lang:
             for key, formats in tracks_by_lang.items():
-                for fmt in formats:
-                    if fmt.get("ext") == "json3" and isinstance(fmt.get("url"), str):
-                        return str(fmt["url"]), key
+                picked = _pick_json3_url(formats)
+                if picked is not None:
+                    return picked, key
         return None
 
     manual_match = _find_json3_in_dict(subs)
@@ -516,5 +547,84 @@ def build_summary_card(
             lines.append(f"  Arquivo [{idx}]:  {path_str}")
     if audio_path:
         lines.append(f"  Áudio salvo:  {audio_path}")
+    lines.append(border)
+    return "\n".join(lines)
+
+
+def parse_url_list(raw_text: str) -> list[str]:
+    """Parse a multiline text containing URLs, ignoring blank lines and '#' comments."""
+    urls: list[str] = []
+    for line in raw_text.splitlines():
+        cleaned = line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        if cleaned not in urls:
+            urls.append(cleaned)
+    return urls
+
+
+def extract_playlist_video_urls(
+    info: dict[str, object],
+    fallback_url: str,
+) -> list[str]:
+    """Extract individual video URLs from a yt-dlp flat extraction info dictionary."""
+    entries = info.get("entries")
+    if isinstance(entries, list):
+        urls: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            entry_url = entry.get("url") or entry.get("webpage_url")
+            entry_id = entry.get("id")
+            resolved: str | None = None
+            if isinstance(entry_url, str) and entry_url.strip():
+                candidate = entry_url.strip()
+                if candidate.startswith("http"):
+                    resolved = candidate
+                else:
+                    resolved = f"https://www.youtube.com/watch?v={candidate}"
+            elif isinstance(entry_id, str) and entry_id.strip():
+                resolved = f"https://www.youtube.com/watch?v={entry_id.strip()}"
+
+            if resolved and resolved not in urls:
+                urls.append(resolved)
+        if urls:
+            return urls
+
+    webpage_url = info.get("webpage_url")
+    if isinstance(webpage_url, str) and webpage_url.strip():
+        return [webpage_url.strip()]
+    return [fallback_url]
+
+
+def build_batch_summary_card(
+    items: list[BatchItemResult],
+    total_seconds: float,
+) -> str:
+    """Build a consolidated pt-BR summary card for a batch or playlist execution."""
+    total_count = len(items)
+    succeeded = [item for item in items if item.success]
+    failed = [item for item in items if not item.success]
+    tot_str = format_elapsed_time(total_seconds)
+
+    border = "=" * 60
+    lines = [
+        border,
+        "RESUMO DO LOTE / PLAYLIST",
+        border,
+        f"  Total de vídeos: {total_count}",
+        f"  Sucesso:         {len(succeeded)}",
+        f"  Falhas:          {len(failed)}",
+        f"  Tempo total:     {tot_str}",
+        "-" * 60,
+    ]
+    for idx, item in enumerate(items, start=1):
+        dur_str = format_elapsed_time(item.elapsed_seconds)
+        if item.success:
+            label = item.title or item.url
+            lines.append(f"  [OK]   ({idx}/{total_count}) {label} ({dur_str})")
+        else:
+            err = item.error_message or "Erro desconhecido"
+            lines.append(f"  [ERRO] ({idx}/{total_count}) {item.url} -> {err}")
     lines.append(border)
     return "\n".join(lines)
