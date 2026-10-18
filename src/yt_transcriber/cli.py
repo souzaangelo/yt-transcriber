@@ -17,7 +17,8 @@ from yt_transcriber.formatter import (
     format_elapsed_time,
     format_timestamp,
     group_segments_into_paragraphs,
-    render_markdown,
+    parse_output_formats,
+    render_output,
     sanitize_filename,
 )
 from yt_transcriber.transcriber import (
@@ -44,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yt-transcriber",
         description=(
-            "Baixa o áudio de vídeos do YouTube e gera transcrições em Markdown "
+            "Baixa o áudio de vídeos do YouTube e gera transcrições "
             "usando IA local (faster-whisper)."
         ),
     )
@@ -64,6 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
         "-l",
         default=None,
         help="Código do idioma (ex.: pt, en). Se omitido, detecta automaticamente.",
+    )
+    parser.add_argument(
+        "--format",
+        "-f",
+        default="md",
+        help=(
+            "Formato(s) de saída separados por vírgula: "
+            "md, txt, json, srt ou all (padrão: md)."
+        ),
     )
     parser.add_argument(
         "--prompt",
@@ -88,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         type=Path,
         default=Path("output"),
-        help="Diretório onde o arquivo Markdown será salvo (padrão: ./output).",
+        help="Diretório onde os arquivos serão salvos (padrão: ./output).",
     )
     parser.add_argument(
         "--keep-audio",
@@ -119,6 +129,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     """Execute the CLI workflow and return an exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    try:
+        output_formats = parse_output_formats(args.format)
+    except ValueError as exc:
+        print(f"Erro nos parâmetros de formato: {exc}", file=sys.stderr)
+        return 2
 
     quiet: bool = bool(args.quiet)
     show_progress: bool = (
@@ -213,13 +229,21 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             quiet=quiet,
         )
 
-        # Step 4: Render and save Markdown file
-        _log_step("[4/4] Formatando e salvando arquivo Markdown...", quiet=quiet)
+        # Step 4: Render and save requested output files
+        formats_label = ", ".join(f".{fmt}" for fmt in output_formats)
+        _log_step(
+            f"[4/4] Formatando e salvando arquivo(s) ({formats_label})...",
+            quiet=quiet,
+        )
         paragraphs = group_segments_into_paragraphs(result.segments)
-        markdown_content = render_markdown(metadata, result)
         safe_stem = sanitize_filename(metadata.title)
-        markdown_path = output_dir / f"{safe_stem}.md"
-        markdown_path.write_text(markdown_content, encoding="utf-8")
+
+        saved_paths: list[str] = []
+        for fmt in output_formats:
+            content = render_output(fmt, metadata, result)
+            out_path = output_dir / f"{safe_stem}.{fmt}"
+            out_path.write_text(content, encoding="utf-8")
+            saved_paths.append(str(out_path))
 
         saved_audio_str: str | None = None
         if args.keep_audio:
@@ -230,7 +254,8 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         total_elapsed = time.perf_counter() - workflow_start
 
         if quiet:
-            print(markdown_path)
+            for path_str in saved_paths:
+                print(path_str)
         else:
             print()
             print(
@@ -241,7 +266,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                     download_seconds=dl_elapsed,
                     transcription_seconds=tr_elapsed,
                     total_seconds=total_elapsed,
-                    markdown_path=str(markdown_path),
+                    output_paths=saved_paths,
                     audio_path=saved_audio_str,
                 )
             )
