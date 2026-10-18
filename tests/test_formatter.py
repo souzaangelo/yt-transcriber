@@ -301,3 +301,80 @@ def test_parse_youtube_json3_subtitles_cleans_and_clamps_overlaps() -> None:
     assert segments[1].start == 3.5
     assert segments[1].end == 7.5
     assert segments[1].text == "Hoje vamos falar de Python."
+
+
+def test_group_segments_into_paragraphs_splits_long_unpunctuated_text() -> None:
+    """Auto-captions lack punctuation; ensure hard character limit splits blocks."""
+    segments = [
+        TranscriptSegment(start=0.0, end=10.0, text="a" * 60),
+        TranscriptSegment(start=10.0, end=20.0, text="b" * 60),
+        TranscriptSegment(start=20.0, end=30.0, text="c" * 60),
+    ]
+    # Twice max_chars (100) forces a split when adding the second 60-char segment
+    paragraphs = group_segments_into_paragraphs(
+        segments, max_duration_seconds=60.0, max_chars=50
+    )
+    assert len(paragraphs) == 3
+    assert paragraphs[0].text == "a" * 60
+    assert paragraphs[1].text == "b" * 60
+    assert paragraphs[2].text == "c" * 60
+
+
+def test_build_initial_prompt_truncates_when_exceeding_max_length() -> None:
+    metadata = VideoMetadata(
+        video_id="xyz",
+        title="Título Longo " * 10,
+        channel="Canal",
+        url="https://youtu.be/xyz",
+        duration_seconds=60,
+        upload_date="20261018",
+        tags=("tag1", "tag2", "tag3"),
+        description="Descrição extensa " * 30,
+    )
+    prompt = build_initial_prompt(metadata, max_length=120)
+    assert len(prompt) <= 121
+    assert prompt.endswith(".")
+
+
+def test_render_outputs_with_empty_segments() -> None:
+    metadata = VideoMetadata(
+        video_id="empty1",
+        title="Vídeo Instrumental",
+        channel="Canal Música",
+        url="https://youtu.be/empty1",
+        duration_seconds=60,
+        upload_date="20261018",
+    )
+    empty_result = TranscriptionResult(
+        segments=[],
+        language="pt",
+        language_probability=0.5,
+        model_name="small",
+    )
+
+    md = render_markdown(metadata, empty_result)
+    assert "*(Nenhum conteúdo de fala detectado no áudio.)*" in md
+    assert render_txt(empty_result) == ""
+    assert render_srt(empty_result) == ""
+
+    parsed_json = json.loads(render_json(metadata, empty_result))
+    assert parsed_json["transcription"]["paragraphs"] == []
+    assert parsed_json["transcription"]["segments"] == []
+
+    with pytest.raises(ValueError, match="Unsupported output format"):
+        render_output("xml", metadata, empty_result)
+
+
+def test_parse_youtube_json3_subtitles_deduplicates_consecutive_lines() -> None:
+    payload = {
+        "events": [
+            {"tStartMs": 1000, "dDurationMs": 2000, "segs": [{"utf8": "Mesma linha"}]},
+            {"tStartMs": 2000, "dDurationMs": 2000, "segs": [{"utf8": "Mesma linha"}]},
+            {"tStartMs": 4000, "dDurationMs": 2000, "segs": [{"utf8": "Outra linha"}]},
+        ]
+    }
+    segments = parse_youtube_json3_subtitles(json.dumps(payload))
+    assert len(segments) == 2
+    assert segments[0].text == "Mesma linha"
+    assert segments[1].text == "Outra linha"
+    assert parse_youtube_json3_subtitles("{}") == []
