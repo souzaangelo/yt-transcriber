@@ -230,3 +230,75 @@ def test_run_cli_returns_proper_exit_codes_on_errors(
         )
         == 1
     )
+
+
+def test_run_cli_batch_file_and_playlist_reuses_whisper_model_and_isolates_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    batch_file = tmp_path / "urls.txt"
+    batch_file.write_text(
+        "# Batch test\nhttps://www.youtube.com/playlist?list=PL123\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        cli,
+        "resolve_video_urls",
+        lambda url, expand_playlist=True: [
+            "https://www.youtube.com/watch?v=ok1",
+            "https://www.youtube.com/watch?v=fail2",
+            "https://www.youtube.com/watch?v=ok3",
+        ],
+    )
+
+    dummy_audio = tmp_path / "source.m4a"
+    dummy_audio.write_bytes(b"fake")
+
+    def _mock_download(
+        url: str, out_dir: Path, show_progress: bool = True
+    ) -> DownloadedAudio:
+        if "fail2" in url:
+            raise AudioDownloadError("video unavailable")
+        vid_id = "ok1" if "ok1" in url else "ok3"
+        meta = VideoMetadata(
+            video_id=vid_id,
+            title=f"Título {vid_id}",
+            channel="Canal",
+            url=url,
+            duration_seconds=30,
+            upload_date="20261018",
+        )
+        return DownloadedAudio(metadata=meta, audio_path=dummy_audio)
+
+    model_load_count = 0
+
+    def _mock_load_model(model_name: str = "small") -> object:
+        nonlocal model_load_count
+        model_load_count += 1
+        return object()
+
+    monkeypatch.setattr(cli, "download_audio", _mock_download)
+    monkeypatch.setattr(cli, "load_whisper_model", _mock_load_model)
+    monkeypatch.setattr(
+        cli,
+        "transcribe_audio",
+        lambda **kwargs: _sample_result(model_name="small"),
+    )
+
+    out_dir = tmp_path / "batch_out"
+    exit_code = cli.run_cli(
+        [
+            "--batch-file",
+            str(batch_file),
+            "--output-dir",
+            str(out_dir),
+            "--no-progress",
+        ]
+    )
+
+    # Returns 1 because one item in the batch failed, but the other two succeeded!
+    assert exit_code == 1
+    assert model_load_count == 1  # Model loaded only once and reused!
+    assert (out_dir / "Título ok1.md").exists()
+    assert (out_dir / "Título ok3.md").exists()

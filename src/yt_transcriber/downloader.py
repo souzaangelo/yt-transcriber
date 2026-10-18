@@ -8,6 +8,7 @@ from tqdm import tqdm
 from yt_dlp.utils import DownloadError
 
 from yt_transcriber.formatter import (
+    extract_playlist_video_urls,
     parse_youtube_json3_subtitles,
     select_best_subtitle_track,
 )
@@ -37,6 +38,34 @@ def _build_video_metadata(info: dict[str, Any], fallback_url: str) -> VideoMetad
         tags=tags,
         description=str(info.get("description") or ""),
     )
+
+
+def resolve_video_urls(url: str, expand_playlist: bool = True) -> list[str]:
+    """Expand a YouTube playlist URL into individual video URLs using flat extraction.
+
+    If `expand_playlist` is False or the URL is not a playlist, returns `[url]`.
+    """
+    is_playlist_url = "list=" in url or "/playlist" in url
+    if not expand_playlist or not is_playlist_url:
+        return [url]
+
+    ydl_opts: dict[str, Any] = {
+        "extract_flat": "in_playlist",
+        "noplaylist": False,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "skip_download": True,
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not isinstance(info, dict):
+                return [url]
+            return extract_playlist_video_urls(info, fallback_url=url)
+    except Exception as exc:
+        raise AudioDownloadError(f"Failed to expand playlist '{url}': {exc}") from exc
 
 
 def fetch_youtube_captions(
@@ -76,8 +105,12 @@ def fetch_youtube_captions(
                 return metadata, None
 
             sub_url, sub_lang, is_auto = track
-            with ydl.urlopen(sub_url) as response:
-                raw_json = response.read().decode("utf-8", errors="replace")
+            try:
+                with ydl.urlopen(sub_url) as response:
+                    raw_json = response.read().decode("utf-8", errors="replace")
+            except Exception:
+                # Fall back to Whisper if YouTube rate-limits (HTTP 429) captions
+                return metadata, None
     except DownloadError as exc:
         raise AudioDownloadError(
             f"Failed to extract video info from '{url}': {exc}"
