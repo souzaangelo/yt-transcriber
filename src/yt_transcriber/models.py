@@ -14,6 +14,8 @@ class VideoMetadata:
     url: str
     duration_seconds: int
     upload_date: str  # Expected format: YYYY-MM-DD or YYYYMMDD
+    tags: tuple[str, ...] = ()
+    description: str = ""
 
 
 @dataclass(frozen=True)
