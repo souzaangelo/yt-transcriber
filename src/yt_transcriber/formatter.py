@@ -1,5 +1,6 @@
-"""Pure domain functions for formatting timestamps, grouping, and Markdown."""
+"""Pure domain functions for formatting timestamps, grouping, and output rendering."""
 
+import json
 import re
 
 from yt_transcriber.models import (
@@ -7,6 +8,8 @@ from yt_transcriber.models import (
     TranscriptSegment,
     VideoMetadata,
 )
+
+SUPPORTED_OUTPUT_FORMATS = ("md", "txt", "json", "srt")
 
 
 def format_timestamp(seconds: float) -> str:
@@ -17,6 +20,16 @@ def format_timestamp(seconds: float) -> str:
     if hours > 0:
         return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
+
+
+def format_srt_timestamp(seconds: float) -> str:
+    """Format seconds into SubRip (SRT) timestamp format HH:MM:SS,mmm."""
+    clamped = max(0.0, float(seconds))
+    total_ms = int(round(clamped * 1000))
+    total_seconds, millis = divmod(total_ms, 1000)
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
 
 def format_elapsed_time(seconds: float) -> str:
@@ -224,6 +237,133 @@ def render_markdown(
     return "\n".join(lines)
 
 
+def render_txt(
+    result: TranscriptionResult,
+    max_paragraph_seconds: float = 60.0,
+    max_paragraph_chars: int = 500,
+) -> str:
+    """Render transcription segments into continuous plain text paragraphs."""
+    paragraphs = group_segments_into_paragraphs(
+        result.segments,
+        max_duration_seconds=max_paragraph_seconds,
+        max_chars=max_paragraph_chars,
+    )
+    if not paragraphs:
+        return ""
+    return "\n\n".join(p.text for p in paragraphs) + "\n"
+
+
+def render_srt(result: TranscriptionResult) -> str:
+    """Render fine-grained transcription segments into SubRip (.srt) subtitle format."""
+    if not result.segments:
+        return ""
+
+    blocks: list[str] = []
+    index = 1
+    for seg in result.segments:
+        text = seg.text.strip()
+        if not text:
+            continue
+        start_ts = format_srt_timestamp(seg.start)
+        end_ts = format_srt_timestamp(max(seg.start, seg.end))
+        blocks.append(f"{index}\n{start_ts} --> {end_ts}\n{text}")
+        index += 1
+
+    if not blocks:
+        return ""
+    return "\n\n".join(blocks) + "\n"
+
+
+def render_json(
+    metadata: VideoMetadata,
+    result: TranscriptionResult,
+    max_paragraph_seconds: float = 60.0,
+    max_paragraph_chars: int = 500,
+) -> str:
+    """Render video metadata, paragraphs, and segments as a formatted JSON document."""
+    paragraphs = group_segments_into_paragraphs(
+        result.segments,
+        max_duration_seconds=max_paragraph_seconds,
+        max_chars=max_paragraph_chars,
+    )
+    payload = {
+        "metadata": {
+            "video_id": metadata.video_id,
+            "title": metadata.title,
+            "channel": metadata.channel,
+            "url": metadata.url,
+            "upload_date": normalize_upload_date(metadata.upload_date),
+            "duration_seconds": metadata.duration_seconds,
+            "duration": format_timestamp(metadata.duration_seconds),
+            "tags": list(metadata.tags),
+        },
+        "transcription": {
+            "language": result.language,
+            "language_probability": round(result.language_probability, 4),
+            "model": result.model_name,
+            "paragraphs": [
+                {
+                    "start": round(p.start, 2),
+                    "end": round(p.end, 2),
+                    "timestamp": format_timestamp(p.start),
+                    "text": p.text,
+                }
+                for p in paragraphs
+            ],
+            "segments": [
+                {
+                    "start": round(s.start, 2),
+                    "end": round(s.end, 2),
+                    "text": s.text,
+                }
+                for s in result.segments
+            ],
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def render_output(
+    fmt: str,
+    metadata: VideoMetadata,
+    result: TranscriptionResult,
+) -> str:
+    """Dispatch rendering to the requested format ('md', 'txt', 'json', 'srt')."""
+    normalized = fmt.strip().lower()
+    if normalized == "md":
+        return render_markdown(metadata, result)
+    if normalized == "txt":
+        return render_txt(result)
+    if normalized == "json":
+        return render_json(metadata, result)
+    if normalized == "srt":
+        return render_srt(result)
+    raise ValueError(f"Unsupported output format: '{fmt}'")
+
+
+def parse_output_formats(raw_format: str) -> list[str]:
+    """Parse and validate a comma-separated list of output formats (or 'all')."""
+    tokens = [t.strip().lower() for t in raw_format.split(",") if t.strip()]
+    if not tokens:
+        return ["md"]
+
+    resolved: list[str] = []
+    for token in tokens:
+        if token == "all":
+            for fmt in SUPPORTED_OUTPUT_FORMATS:
+                if fmt not in resolved:
+                    resolved.append(fmt)
+        elif token in SUPPORTED_OUTPUT_FORMATS:
+            if token not in resolved:
+                resolved.append(token)
+        else:
+            valid_list = ", ".join((*SUPPORTED_OUTPUT_FORMATS, "all"))
+            raise ValueError(
+                f"Formato inválido '{token}'. Escolha entre: {valid_list}."
+            )
+    return resolved
+
+
 def build_summary_card(
     metadata: VideoMetadata,
     result: TranscriptionResult,
@@ -231,7 +371,8 @@ def build_summary_card(
     download_seconds: float,
     transcription_seconds: float,
     total_seconds: float,
-    markdown_path: str,
+    markdown_path: str | None = None,
+    output_paths: list[str] | None = None,
     audio_path: str | None = None,
 ) -> str:
     """Build a formatted pt-BR terminal summary card with execution metrics."""
@@ -245,6 +386,10 @@ def build_summary_card(
     if transcription_seconds > 0 and metadata.duration_seconds > 0:
         speed_factor = metadata.duration_seconds / transcription_seconds
         speed_info = f" ({speed_factor:.1f}x tempo real)"
+
+    paths_to_show = list(output_paths or [])
+    if not paths_to_show and markdown_path:
+        paths_to_show.append(markdown_path)
 
     border = "=" * 60
     lines = [
@@ -260,8 +405,12 @@ def build_summary_card(
             f"  Tempo total:  {tot_str} "
             f"(download: {dl_str} | transcrição: {tr_str}{speed_info})"
         ),
-        f"  Arquivo .md:  {markdown_path}",
     ]
+    if len(paths_to_show) == 1:
+        lines.append(f"  Arquivo:      {paths_to_show[0]}")
+    else:
+        for idx, path_str in enumerate(paths_to_show, start=1):
+            lines.append(f"  Arquivo [{idx}]:  {path_str}")
     if audio_path:
         lines.append(f"  Áudio salvo:  {audio_path}")
     lines.append(border)
