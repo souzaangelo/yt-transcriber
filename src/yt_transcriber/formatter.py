@@ -53,6 +53,45 @@ def sanitize_filename(title: str, max_length: int = 100) -> str:
     return sanitized
 
 
+def build_initial_prompt(
+    metadata: VideoMetadata,
+    custom_prompt: str | None = None,
+    max_length: int = 450,
+) -> str:
+    """Build a concise semantic context prompt from video metadata for Whisper.
+
+    Strips URLs from the video description and combines title, channel, tags,
+    description excerpt, and optional custom user prompt within `max_length`
+    characters so Whisper's 224-token prompt window is not overflowed.
+    """
+    parts: list[str] = []
+
+    if metadata.title and metadata.title != "Untitled Video":
+        parts.append(f"Título: {metadata.title}.")
+
+    if metadata.channel and metadata.channel != "Unknown Channel":
+        parts.append(f"Canal: {metadata.channel}.")
+
+    if metadata.tags:
+        top_tags = ", ".join(metadata.tags[:12])
+        parts.append(f"Termos e tags: {top_tags}.")
+
+    if metadata.description:
+        # Remove URLs and collapse whitespace to extract clean semantic context
+        clean_desc = re.sub(r"https?://\S+", "", metadata.description)
+        clean_desc = re.sub(r"\s+", " ", clean_desc).strip()
+        if clean_desc:
+            parts.append(f"Contexto: {clean_desc[:200]}.")
+
+    if custom_prompt and custom_prompt.strip():
+        parts.append(custom_prompt.strip())
+
+    combined = " ".join(parts).strip()
+    if len(combined) > max_length:
+        combined = combined[:max_length].rstrip(" ,.;:") + "."
+    return combined
+
+
 def group_segments_into_paragraphs(
     segments: list[TranscriptSegment],
     max_duration_seconds: float = 60.0,
