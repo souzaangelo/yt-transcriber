@@ -27,10 +27,12 @@ uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID"
 
 ### Options
 
-- `--model`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`). Default: `base`.
-- `--lang`: Language code (e.g., `pt`, `en`). Default: auto-detect.
+- `--model`, `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`). Default: `base`.
+- `--lang`, `-l`: Language code (e.g., `pt`, `en`). Default: auto-detect.
 - `--output-dir`, `-o`: Directory to save the generated Markdown file. Default: `./output`.
 - `--keep-audio`: Keep the downloaded audio file in the output directory after transcription.
+- `--no-progress`: Disable interactive progress bars while keeping timestamped step logs.
+- `--quiet`, `-q`: Suppress progress bars and intermediate logs, printing only the generated Markdown file path.
 
 ## Development & Testing
 
