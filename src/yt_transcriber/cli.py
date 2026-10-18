@@ -4,17 +4,38 @@ import argparse
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 from yt_transcriber import __version__
 from yt_transcriber.downloader import AudioDownloadError, download_audio
-from yt_transcriber.formatter import render_markdown, sanitize_filename
+from yt_transcriber.formatter import (
+    build_summary_card,
+    format_elapsed_time,
+    format_timestamp,
+    group_segments_into_paragraphs,
+    render_markdown,
+    sanitize_filename,
+)
 from yt_transcriber.transcriber import (
     SUPPORTED_MODELS,
     TranscriptionError,
+    load_whisper_model,
     transcribe_audio,
 )
+
+
+def _now_stamp() -> str:
+    """Return the current local time formatted as [HH:MM:SS]."""
+    return datetime.now().strftime("[%H:%M:%S]")
+
+
+def _log_step(message: str, quiet: bool = False) -> None:
+    """Print a timestamped status message unless quiet mode is active."""
+    if not quiet:
+        print(f"{_now_stamp()} {message}", flush=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,6 +77,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Mantém o arquivo de áudio baixado no diretório de saída.",
     )
     parser.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="Oculta barras de progresso e mensagens intermediárias.",
+    )
+    parser.add_argument(
+        "--no-progress",
+        action="store_true",
+        help="Desativa apenas as barras de progresso interativas.",
+    )
+    parser.add_argument(
         "--version",
         "-v",
         action="version",
@@ -69,47 +101,123 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    quiet: bool = bool(args.quiet)
+    show_progress: bool = (
+        not quiet and not bool(args.no_progress) and sys.stdout.isatty()
+    )
+
     output_dir: Path = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    workflow_start = time.perf_counter()
 
     with tempfile.TemporaryDirectory(prefix="yt_transcriber_") as tmp_dir_name:
         tmp_dir = Path(tmp_dir_name)
 
-        print(f"Baixando áudio do vídeo: {args.url} ...")
+        # Step 1: Download audio and extract metadata
+        _log_step(
+            f"[1/4] Extraindo metadados e baixando áudio: {args.url}",
+            quiet=quiet,
+        )
+        dl_start = time.perf_counter()
         try:
-            downloaded = download_audio(args.url, tmp_dir)
+            downloaded = download_audio(
+                args.url,
+                tmp_dir,
+                show_progress=show_progress,
+            )
         except AudioDownloadError as exc:
-            print(f"Erro ao baixar o áudio: {exc}", file=sys.stderr)
+            print(f"{_now_stamp()} Erro ao baixar o áudio: {exc}", file=sys.stderr)
             return 1
+        dl_elapsed = time.perf_counter() - dl_start
 
         metadata = downloaded.metadata
-        print(f"Vídeo encontrado: '{metadata.title}' ({metadata.channel})")
-        print(
-            f"Iniciando transcrição local com o modelo '{args.model}' "
-            "(isso pode levar alguns instantes)..."
+        duration_label = format_timestamp(metadata.duration_seconds)
+        dl_time_label = format_elapsed_time(dl_elapsed)
+        _log_step(
+            f"      Vídeo: '{metadata.title}' ({metadata.channel}) | "
+            f"Duração: {duration_label} | Concluído em {dl_time_label}",
+            quiet=quiet,
         )
 
+        # Step 2: Load local Whisper model
+        _log_step(
+            f"[2/4] Carregando modelo Whisper '{args.model}' (CPU int8)...",
+            quiet=quiet,
+        )
+        model_start = time.perf_counter()
+        try:
+            whisper_model = load_whisper_model(model_name=args.model)
+        except TranscriptionError as exc:
+            print(
+                f"{_now_stamp()} Erro ao carregar o modelo: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        model_elapsed = time.perf_counter() - model_start
+        _log_step(
+            f"      Modelo pronto em {format_elapsed_time(model_elapsed)}",
+            quiet=quiet,
+        )
+
+        # Step 3: Transcribe audio with VAD and progress bar
+        _log_step(
+            f"[3/4] Transcrevendo áudio (duração total: {duration_label})...",
+            quiet=quiet,
+        )
+        tr_start = time.perf_counter()
         try:
             result = transcribe_audio(
                 audio_path=downloaded.audio_path,
                 model_name=args.model,
                 language=args.lang,
+                show_progress=show_progress,
+                model=whisper_model,
             )
         except TranscriptionError as exc:
-            print(f"Erro durante a transcrição: {exc}", file=sys.stderr)
+            print(
+                f"{_now_stamp()} Erro durante a transcrição: {exc}",
+                file=sys.stderr,
+            )
             return 1
+        tr_elapsed = time.perf_counter() - tr_start
+        _log_step(
+            f"      Transcrição concluída em {format_elapsed_time(tr_elapsed)}",
+            quiet=quiet,
+        )
 
+        # Step 4: Render and save Markdown file
+        _log_step("[4/4] Formatando e salvando arquivo Markdown...", quiet=quiet)
+        paragraphs = group_segments_into_paragraphs(result.segments)
         markdown_content = render_markdown(metadata, result)
         safe_stem = sanitize_filename(metadata.title)
         markdown_path = output_dir / f"{safe_stem}.md"
         markdown_path.write_text(markdown_content, encoding="utf-8")
 
-        print(f"Transcrição concluída com sucesso: {markdown_path}")
-
+        saved_audio_str: str | None = None
         if args.keep_audio:
             saved_audio_path = output_dir / f"{safe_stem}{downloaded.audio_path.suffix}"
             shutil.copy2(downloaded.audio_path, saved_audio_path)
-            print(f"Áudio mantido em: {saved_audio_path}")
+            saved_audio_str = str(saved_audio_path)
+
+        total_elapsed = time.perf_counter() - workflow_start
+
+        if quiet:
+            print(markdown_path)
+        else:
+            print()
+            print(
+                build_summary_card(
+                    metadata=metadata,
+                    result=result,
+                    paragraph_count=len(paragraphs),
+                    download_seconds=dl_elapsed,
+                    transcription_seconds=tr_elapsed,
+                    total_seconds=total_elapsed,
+                    markdown_path=str(markdown_path),
+                    audio_path=saved_audio_str,
+                )
+            )
 
     return 0
 
