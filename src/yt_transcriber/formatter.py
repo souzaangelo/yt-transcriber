@@ -19,6 +19,19 @@ def format_timestamp(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def format_elapsed_time(seconds: float) -> str:
+    """Format an elapsed duration in seconds into a compact human-readable string."""
+    clamped = max(0.0, float(seconds))
+    if clamped < 60.0:
+        return f"{clamped:.1f}s"
+    total_seconds = int(round(clamped))
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    return f"{minutes}m {secs:02d}s"
+
+
 def normalize_upload_date(raw_date: str) -> str:
     """Convert YYYYMMDD date strings from yt-dlp into YYYY-MM-DD."""
     cleaned = raw_date.strip()
@@ -169,4 +182,48 @@ def render_markdown(
                 lines.append("")
 
     lines.append("")
+    return "\n".join(lines)
+
+
+def build_summary_card(
+    metadata: VideoMetadata,
+    result: TranscriptionResult,
+    paragraph_count: int,
+    download_seconds: float,
+    transcription_seconds: float,
+    total_seconds: float,
+    markdown_path: str,
+    audio_path: str | None = None,
+) -> str:
+    """Build a formatted pt-BR terminal summary card with execution metrics."""
+    duration_str = format_timestamp(metadata.duration_seconds)
+    prob_pct = f"{result.language_probability * 100:.1f}%"
+    dl_str = format_elapsed_time(download_seconds)
+    tr_str = format_elapsed_time(transcription_seconds)
+    tot_str = format_elapsed_time(total_seconds)
+
+    speed_info = ""
+    if transcription_seconds > 0 and metadata.duration_seconds > 0:
+        speed_factor = metadata.duration_seconds / transcription_seconds
+        speed_info = f" ({speed_factor:.1f}x tempo real)"
+
+    border = "=" * 60
+    lines = [
+        border,
+        "RESUMO DA TRANSCRIÇÃO",
+        border,
+        f"  Vídeo:        {metadata.title}",
+        f"  Canal:        {metadata.channel}",
+        f"  Duração:      {duration_str}",
+        f"  Idioma:       {result.language} ({prob_pct}) | Modelo: {result.model_name}",
+        f"  Parágrafos:   {paragraph_count} blocos ({len(result.segments)} segmentos)",
+        (
+            f"  Tempo total:  {tot_str} "
+            f"(download: {dl_str} | transcrição: {tr_str}{speed_info})"
+        ),
+        f"  Arquivo .md:  {markdown_path}",
+    ]
+    if audio_path:
+        lines.append(f"  Áudio salvo:  {audio_path}")
+    lines.append(border)
     return "\n".join(lines)
