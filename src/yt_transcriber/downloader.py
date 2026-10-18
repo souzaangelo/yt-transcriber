@@ -1,4 +1,4 @@
-"""I/O boundary for downloading YouTube audio and extracting metadata via yt-dlp."""
+"""I/O boundary for downloading YouTube audio, captions, and metadata via yt-dlp."""
 
 from pathlib import Path
 from typing import Any
@@ -7,11 +7,102 @@ import yt_dlp
 from tqdm import tqdm
 from yt_dlp.utils import DownloadError
 
-from yt_transcriber.models import DownloadedAudio, VideoMetadata
+from yt_transcriber.formatter import (
+    parse_youtube_json3_subtitles,
+    select_best_subtitle_track,
+)
+from yt_transcriber.models import (
+    DownloadedAudio,
+    TranscriptionResult,
+    VideoMetadata,
+)
 
 
 class AudioDownloadError(RuntimeError):
     """Raised when downloading or extracting video information fails."""
+
+
+def _build_video_metadata(info: dict[str, Any], fallback_url: str) -> VideoMetadata:
+    """Construct a VideoMetadata instance from a yt-dlp info dictionary."""
+    raw_tags = info.get("tags") or []
+    tags = tuple(str(tag).strip() for tag in raw_tags if str(tag).strip())
+
+    return VideoMetadata(
+        video_id=str(info.get("id") or "unknown"),
+        title=str(info.get("title") or "Untitled Video"),
+        channel=str(info.get("uploader") or info.get("channel") or "Unknown Channel"),
+        url=str(info.get("webpage_url") or fallback_url),
+        duration_seconds=int(info.get("duration") or 0),
+        upload_date=str(info.get("upload_date") or ""),
+        tags=tags,
+        description=str(info.get("description") or ""),
+    )
+
+
+def fetch_youtube_captions(
+    url: str,
+    preferred_lang: str | None = None,
+) -> tuple[VideoMetadata, TranscriptionResult | None]:
+    """Extract video metadata and attempt to fetch official or auto YouTube captions.
+
+    Does not download the audio stream. Returns `(metadata, TranscriptionResult)`
+    when a valid subtitle track is available, or `(metadata, None)` when no
+    captions match so the caller can fall back to local Whisper transcription.
+    """
+    ydl_opts: dict[str, Any] = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "skip_download": True,
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if info is None:
+                raise AudioDownloadError(
+                    f"Could not extract video information for URL: {url}"
+                )
+
+            metadata = _build_video_metadata(info, url)
+            track = select_best_subtitle_track(
+                subtitles=info.get("subtitles"),
+                automatic_captions=info.get("automatic_captions"),
+                preferred_lang=preferred_lang,
+                video_lang=info.get("language"),
+            )
+            if track is None:
+                return metadata, None
+
+            sub_url, sub_lang, is_auto = track
+            with ydl.urlopen(sub_url) as response:
+                raw_json = response.read().decode("utf-8", errors="replace")
+    except DownloadError as exc:
+        raise AudioDownloadError(
+            f"Failed to extract video info from '{url}': {exc}"
+        ) from exc
+    except Exception as exc:
+        if isinstance(exc, AudioDownloadError):
+            raise
+        raise AudioDownloadError(
+            f"Unexpected error while fetching captions from '{url}': {exc}"
+        ) from exc
+
+    segments = parse_youtube_json3_subtitles(raw_json)
+    if not segments:
+        return metadata, None
+
+    source_model = "youtube-auto-captions" if is_auto else "youtube-manual-captions"
+    return (
+        metadata,
+        TranscriptionResult(
+            segments=segments,
+            language=sub_lang,
+            language_probability=1.0,
+            model_name=source_model,
+        ),
+    )
 
 
 def download_audio(
@@ -96,18 +187,5 @@ def download_audio(
             f"Audio file was not created at expected path: {audio_path}"
         )
 
-    raw_tags = info.get("tags") or []
-    tags = tuple(str(tag).strip() for tag in raw_tags if str(tag).strip())
-
-    metadata = VideoMetadata(
-        video_id=str(info.get("id") or "unknown"),
-        title=str(info.get("title") or "Untitled Video"),
-        channel=str(info.get("uploader") or info.get("channel") or "Unknown Channel"),
-        url=str(info.get("webpage_url") or url),
-        duration_seconds=int(info.get("duration") or 0),
-        upload_date=str(info.get("upload_date") or ""),
-        tags=tags,
-        description=str(info.get("description") or ""),
-    )
-
+    metadata = _build_video_metadata(info, url)
     return DownloadedAudio(metadata=metadata, audio_path=audio_path)

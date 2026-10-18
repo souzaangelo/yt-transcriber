@@ -13,12 +13,14 @@ from yt_transcriber.formatter import (
     group_segments_into_paragraphs,
     normalize_upload_date,
     parse_output_formats,
+    parse_youtube_json3_subtitles,
     render_json,
     render_markdown,
     render_output,
     render_srt,
     render_txt,
     sanitize_filename,
+    select_best_subtitle_track,
 )
 from yt_transcriber.models import (
     TranscriptionResult,
@@ -236,3 +238,66 @@ def test_build_summary_card_includes_metrics_and_paths() -> None:
     assert "Arquivo [1]:  D:/output/Vídeo de Teste.md" in card
     assert "Arquivo [2]:  D:/output/Vídeo de Teste.json" in card
     assert "D:/output/Vídeo de Teste.m4a" in card
+
+
+def test_select_best_subtitle_track_prefers_manual_over_auto() -> None:
+    subtitles = {
+        "pt-BR": [
+            {"ext": "vtt", "url": "https://yt/sub.vtt"},
+            {"ext": "json3", "url": "https://yt/manual_pt.json3"},
+        ]
+    }
+    auto_captions = {
+        "pt": [{"ext": "json3", "url": "https://yt/auto_pt.json3"}],
+    }
+
+    selected = select_best_subtitle_track(
+        subtitles=subtitles,
+        automatic_captions=auto_captions,
+        preferred_lang="pt",
+    )
+    assert selected == ("https://yt/manual_pt.json3", "pt-BR", False)
+
+    auto_selected = select_best_subtitle_track(
+        subtitles={},
+        automatic_captions=auto_captions,
+        preferred_lang="pt",
+    )
+    assert auto_selected == ("https://yt/auto_pt.json3", "pt", True)
+
+    assert select_best_subtitle_track({}, {}, preferred_lang="es") is None
+
+
+def test_parse_youtube_json3_subtitles_cleans_and_clamps_overlaps() -> None:
+    payload = {
+        "events": [
+            {
+                "tStartMs": 0,
+                "dDurationMs": 5000,
+                "segs": [
+                    {"utf8": "Olá "},
+                    {"utf8": "pessoal,\n"},
+                    {"utf8": "tudo bem?"},
+                ],
+            },
+            {
+                "tStartMs": 3500,
+                "dDurationMs": 4000,
+                "segs": [{"utf8": "Hoje vamos falar de Python."}],
+            },
+            {
+                "tStartMs": 7500,
+                "dDurationMs": 2000,
+                "segs": [{"utf8": "   "}],
+            },
+        ]
+    }
+
+    segments = parse_youtube_json3_subtitles(json.dumps(payload))
+    assert len(segments) == 2
+    assert segments[0].start == 0.0
+    assert segments[0].end == 3.5  # Clamped to start of next segment
+    assert segments[0].text == "Olá pessoal, tudo bem?"
+    assert segments[1].start == 3.5
+    assert segments[1].end == 7.5
+    assert segments[1].text == "Hoje vamos falar de Python."
