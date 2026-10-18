@@ -4,4 +4,10 @@ __version__ = "0.1.0"
 
 
 def main() -> None:
-    print("yt-transcriber v0.1.0")
+    """Entry point for the yt-transcriber script."""
+    from yt_transcriber.cli import main as cli_main
+
+    cli_main()
+
+
+__all__ = ["__version__", "main"]
