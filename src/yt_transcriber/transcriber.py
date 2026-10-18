@@ -12,7 +12,15 @@ from tqdm import tqdm  # noqa: E402
 from yt_transcriber.formatter import format_timestamp  # noqa: E402
 from yt_transcriber.models import TranscriptionResult, TranscriptSegment  # noqa: E402
 
-SUPPORTED_MODELS = ("tiny", "base", "small", "medium", "large-v3")
+SUPPORTED_MODELS = (
+    "tiny",
+    "base",
+    "small",
+    "medium",
+    "large-v3",
+    "turbo",
+    "large-v3-turbo",
+)
 
 
 class TranscriptionError(RuntimeError):
@@ -20,7 +28,7 @@ class TranscriptionError(RuntimeError):
 
 
 def load_whisper_model(
-    model_name: str = "base",
+    model_name: str = "small",
     device: str = "cpu",
     compute_type: str = "int8",
     cpu_threads: int = 4,
@@ -41,8 +49,10 @@ def load_whisper_model(
 
 def transcribe_audio(
     audio_path: Path,
-    model_name: str = "base",
+    model_name: str = "small",
     language: str | None = None,
+    initial_prompt: str | None = None,
+    hotwords: str | None = None,
     device: str = "cpu",
     compute_type: str = "int8",
     cpu_threads: int = 4,
@@ -69,6 +79,9 @@ def transcribe_audio(
             language=language,
             beam_size=5,
             vad_filter=True,
+            initial_prompt=initial_prompt,
+            hotwords=hotwords,
+            condition_on_previous_text=True,
         )
 
         total_duration = max(0, int(round(float(info.duration or 0.0))))

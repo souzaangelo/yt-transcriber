@@ -1,6 +1,7 @@
 """Unit tests for pure formatting and grouping domain functions."""
 
 from yt_transcriber.formatter import (
+    build_initial_prompt,
     build_summary_card,
     format_elapsed_time,
     format_timestamp,
@@ -50,6 +51,28 @@ def test_sanitize_filename_removes_invalid_chars_and_truncates() -> None:
     )
     assert sanitize_filename("???***") == "transcription"
     assert len(sanitize_filename("a" * 150, max_length=50)) == 50
+
+
+def test_build_initial_prompt_includes_metadata_and_strips_urls() -> None:
+    metadata = VideoMetadata(
+        video_id="kIIfOJ5uM_o",
+        title="COMO CRIAR UM CANAL DARK DO ZERO EM 2026",
+        channel="Nerds de Negócios",
+        url="https://www.youtube.com/watch?v=kIIfOJ5uM_o",
+        duration_seconds=1106,
+        upload_date="20260731",
+        tags=("canal dark", "youtube", "monetização"),
+        description="Aprenda tudo em https://exemplo.com/curso sobre The Boys e RPM.",
+    )
+
+    prompt = build_initial_prompt(metadata, custom_prompt="Glossário: thumb, outlier.")
+
+    assert "COMO CRIAR UM CANAL DARK DO ZERO EM 2026" in prompt
+    assert "Nerds de Negócios" in prompt
+    assert "canal dark, youtube, monetização" in prompt
+    assert "https://exemplo.com/curso" not in prompt
+    assert "sobre The Boys e RPM." in prompt
+    assert "Glossário: thumb, outlier." in prompt
 
 
 def test_group_segments_into_paragraphs_merges_and_splits_on_punctuation() -> None:
