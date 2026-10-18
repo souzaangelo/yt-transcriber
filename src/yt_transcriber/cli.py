@@ -10,7 +10,11 @@ from datetime import datetime
 from pathlib import Path
 
 from yt_transcriber import __version__
-from yt_transcriber.downloader import AudioDownloadError, download_audio
+from yt_transcriber.downloader import (
+    AudioDownloadError,
+    download_audio,
+    fetch_youtube_captions,
+)
 from yt_transcriber.formatter import (
     build_initial_prompt,
     build_summary_card,
@@ -46,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="yt-transcriber",
         description=(
             "Baixa o áudio de vídeos do YouTube e gera transcrições "
-            "usando IA local (faster-whisper)."
+            "usando IA local (faster-whisper) ou modo híbrido de legendas."
         ),
     )
     parser.add_argument(
@@ -73,6 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Formato(s) de saída separados por vírgula: "
             "md, txt, json, srt ou all (padrão: md)."
+        ),
+    )
+    parser.add_argument(
+        "--hybrid",
+        action="store_true",
+        help=(
+            "Tenta extrair legendas existentes do YouTube primeiro; "
+            "usa o faster-whisper local apenas como fallback se não houver legenda."
         ),
     )
     parser.add_argument(
@@ -149,85 +161,143 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="yt_transcriber_") as tmp_dir_name:
         tmp_dir = Path(tmp_dir_name)
 
-        # Step 1: Download audio and extract metadata
-        _log_step(
-            f"[1/4] Extraindo metadados e baixando áudio: {args.url}",
-            quiet=quiet,
-        )
-        dl_start = time.perf_counter()
-        try:
-            downloaded = download_audio(
-                args.url,
-                tmp_dir,
-                show_progress=show_progress,
-            )
-        except AudioDownloadError as exc:
-            print(f"{_now_stamp()} Erro ao baixar o áudio: {exc}", file=sys.stderr)
-            return 1
-        dl_elapsed = time.perf_counter() - dl_start
+        metadata = None
+        result = None
+        dl_elapsed = 0.0
+        tr_elapsed = 0.0
+        downloaded = None
 
-        metadata = downloaded.metadata
-        duration_label = format_timestamp(metadata.duration_seconds)
-        dl_time_label = format_elapsed_time(dl_elapsed)
-        _log_step(
-            f"      Vídeo: '{metadata.title}' ({metadata.channel}) | "
-            f"Duração: {duration_label} | Concluído em {dl_time_label}",
-            quiet=quiet,
-        )
-
-        # Step 2: Load local Whisper model
-        _log_step(
-            f"[2/4] Carregando modelo Whisper '{args.model}' (CPU int8)...",
-            quiet=quiet,
-        )
-        model_start = time.perf_counter()
-        try:
-            whisper_model = load_whisper_model(model_name=args.model)
-        except TranscriptionError as exc:
-            print(
-                f"{_now_stamp()} Erro ao carregar o modelo: {exc}",
-                file=sys.stderr,
+        # Hybrid mode: attempt fast YouTube caption extraction first
+        if args.hybrid and not args.keep_audio:
+            _log_step(
+                f"[1/4] Modo híbrido: verificando legendas para {args.url} ...",
+                quiet=quiet,
             )
-            return 1
-        model_elapsed = time.perf_counter() - model_start
-        _log_step(
-            f"      Modelo pronto em {format_elapsed_time(model_elapsed)}",
-            quiet=quiet,
-        )
+            cap_start = time.perf_counter()
+            try:
+                metadata, caption_result = fetch_youtube_captions(
+                    args.url,
+                    preferred_lang=args.lang,
+                )
+            except AudioDownloadError as exc:
+                print(
+                    f"{_now_stamp()} Erro ao consultar legendas: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            cap_elapsed = time.perf_counter() - cap_start
 
-        # Build context prompt from video metadata unless disabled
-        if args.no_auto_prompt:
-            initial_prompt = args.prompt
-        else:
-            initial_prompt = build_initial_prompt(metadata, custom_prompt=args.prompt)
+            if caption_result is not None:
+                dl_elapsed = cap_elapsed
+                result = caption_result
+                duration_label = format_timestamp(metadata.duration_seconds)
+                cap_time_label = format_elapsed_time(cap_elapsed)
+                _log_step(
+                    f"      Vídeo: '{metadata.title}' ({metadata.channel}) | "
+                    f"Duração: {duration_label}",
+                    quiet=quiet,
+                )
+                _log_step(
+                    f"[2/4] Legenda obtida ({result.model_name}, "
+                    f"idioma: {result.language}) em {cap_time_label}! "
+                    "Pulando Whisper.",
+                    quiet=quiet,
+                )
+            else:
+                _log_step(
+                    "      Nenhuma legenda compatível encontrada. "
+                    "Iniciando fallback para faster-whisper local...",
+                    quiet=quiet,
+                )
 
-        # Step 3: Transcribe audio with VAD and progress bar
-        _log_step(
-            f"[3/4] Transcrevendo áudio (duração total: {duration_label})...",
-            quiet=quiet,
-        )
-        tr_start = time.perf_counter()
-        try:
-            result = transcribe_audio(
-                audio_path=downloaded.audio_path,
-                model_name=args.model,
-                language=args.lang,
-                initial_prompt=initial_prompt,
-                hotwords=args.hotwords,
-                show_progress=show_progress,
-                model=whisper_model,
+        if result is None:
+            # Step 1: Download audio and extract metadata
+            _log_step(
+                f"[1/4] Extraindo metadados e baixando áudio: {args.url}",
+                quiet=quiet,
             )
-        except TranscriptionError as exc:
-            print(
-                f"{_now_stamp()} Erro durante a transcrição: {exc}",
-                file=sys.stderr,
+            dl_start = time.perf_counter()
+            try:
+                downloaded = download_audio(
+                    args.url,
+                    tmp_dir,
+                    show_progress=show_progress,
+                )
+            except AudioDownloadError as exc:
+                print(
+                    f"{_now_stamp()} Erro ao baixar o áudio: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            dl_elapsed = time.perf_counter() - dl_start
+
+            metadata = downloaded.metadata
+            duration_label = format_timestamp(metadata.duration_seconds)
+            dl_time_label = format_elapsed_time(dl_elapsed)
+            _log_step(
+                f"      Vídeo: '{metadata.title}' ({metadata.channel}) | "
+                f"Duração: {duration_label} | Concluído em {dl_time_label}",
+                quiet=quiet,
             )
-            return 1
-        tr_elapsed = time.perf_counter() - tr_start
-        _log_step(
-            f"      Transcrição concluída em {format_elapsed_time(tr_elapsed)}",
-            quiet=quiet,
-        )
+
+            # Step 2: Load local Whisper model
+            _log_step(
+                f"[2/4] Carregando modelo Whisper '{args.model}' (CPU int8)...",
+                quiet=quiet,
+            )
+            model_start = time.perf_counter()
+            try:
+                whisper_model = load_whisper_model(model_name=args.model)
+            except TranscriptionError as exc:
+                print(
+                    f"{_now_stamp()} Erro ao carregar o modelo: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            model_elapsed = time.perf_counter() - model_start
+            _log_step(
+                f"      Modelo pronto em {format_elapsed_time(model_elapsed)}",
+                quiet=quiet,
+            )
+
+            # Build context prompt from video metadata unless disabled
+            if args.no_auto_prompt:
+                initial_prompt = args.prompt
+            else:
+                initial_prompt = build_initial_prompt(
+                    metadata, custom_prompt=args.prompt
+                )
+
+            # Step 3: Transcribe audio with VAD and progress bar
+            _log_step(
+                f"[3/4] Transcrevendo áudio (duração total: {duration_label})...",
+                quiet=quiet,
+            )
+            tr_start = time.perf_counter()
+            try:
+                result = transcribe_audio(
+                    audio_path=downloaded.audio_path,
+                    model_name=args.model,
+                    language=args.lang,
+                    initial_prompt=initial_prompt,
+                    hotwords=args.hotwords,
+                    show_progress=show_progress,
+                    model=whisper_model,
+                )
+            except TranscriptionError as exc:
+                print(
+                    f"{_now_stamp()} Erro durante a transcrição: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            tr_elapsed = time.perf_counter() - tr_start
+            _log_step(
+                f"      Transcrição concluída em {format_elapsed_time(tr_elapsed)}",
+                quiet=quiet,
+            )
+
+        assert metadata is not None
+        assert result is not None
 
         # Step 4: Render and save requested output files
         formats_label = ", ".join(f".{fmt}" for fmt in output_formats)
@@ -246,7 +316,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             saved_paths.append(str(out_path))
 
         saved_audio_str: str | None = None
-        if args.keep_audio:
+        if args.keep_audio and downloaded is not None:
             saved_audio_path = output_dir / f"{safe_stem}{downloaded.audio_path.suffix}"
             shutil.copy2(downloaded.audio_path, saved_audio_path)
             saved_audio_str = str(saved_audio_path)

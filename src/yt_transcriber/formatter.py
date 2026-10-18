@@ -176,6 +176,109 @@ def group_segments_into_paragraphs(
     return paragraphs
 
 
+def select_best_subtitle_track(
+    subtitles: dict[str, list[dict[str, object]]] | None,
+    automatic_captions: dict[str, list[dict[str, object]]] | None,
+    preferred_lang: str | None = None,
+    video_lang: str | None = None,
+) -> tuple[str, str, bool] | None:
+    """Select the best available YouTube subtitle track URL (preferring manual json3).
+
+    Returns a tuple `(url, language_code, is_auto_generated)` or `None` if no
+    suitable `json3` track is found.
+    """
+    subs = subtitles or {}
+    auto_subs = automatic_captions or {}
+
+    candidate_langs: list[str] = []
+    for lang_candidate in (preferred_lang, video_lang, "pt", "pt-BR", "en"):
+        if lang_candidate and lang_candidate not in candidate_langs:
+            candidate_langs.append(lang_candidate)
+
+    def _find_json3_in_dict(
+        tracks_by_lang: dict[str, list[dict[str, object]]],
+    ) -> tuple[str, str] | None:
+        # 1. Exact or prefix match for candidate languages
+        for target in candidate_langs:
+            target_lower = target.lower()
+            for key, formats in tracks_by_lang.items():
+                key_lower = key.lower()
+                if key_lower == target_lower or key_lower.startswith(
+                    f"{target_lower}-"
+                ):
+                    for fmt in formats:
+                        if fmt.get("ext") == "json3" and isinstance(
+                            fmt.get("url"), str
+                        ):
+                            return str(fmt["url"]), key
+        # 2. If no preferred language was forced, fall back to the first available json3
+        if not preferred_lang:
+            for key, formats in tracks_by_lang.items():
+                for fmt in formats:
+                    if fmt.get("ext") == "json3" and isinstance(fmt.get("url"), str):
+                        return str(fmt["url"]), key
+        return None
+
+    manual_match = _find_json3_in_dict(subs)
+    if manual_match is not None:
+        return manual_match[0], manual_match[1], False
+
+    auto_match = _find_json3_in_dict(auto_subs)
+    if auto_match is not None:
+        return auto_match[0], auto_match[1], True
+
+    return None
+
+
+def parse_youtube_json3_subtitles(raw_json: str) -> list[TranscriptSegment]:
+    """Parse YouTube's json3 subtitle payload into clean TranscriptSegment items."""
+    data = json.loads(raw_json)
+    events = data.get("events")
+    if not isinstance(events, list):
+        return []
+
+    segments: list[TranscriptSegment] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        segs = event.get("segs")
+        if not isinstance(segs, list):
+            continue
+
+        raw_text = "".join(str(s.get("utf8", "")) for s in segs if isinstance(s, dict))
+        cleaned = re.sub(r"\s+", " ", raw_text).strip()
+        if not cleaned:
+            continue
+
+        start_ms = float(event.get("tStartMs") or 0.0)
+        duration_ms = float(event.get("dDurationMs") or 0.0)
+        start_sec = round(start_ms / 1000.0, 2)
+        end_sec = round((start_ms + max(duration_ms, 1000.0)) / 1000.0, 2)
+
+        # Avoid duplicate consecutive lines common in YouTube rolling auto-captions
+        if segments and segments[-1].text == cleaned:
+            continue
+
+        # Clamp previous segment's end time so rolling captions don't overlap
+        if segments and segments[-1].end > start_sec:
+            prev = segments[-1]
+            segments[-1] = TranscriptSegment(
+                start=prev.start,
+                end=max(prev.start, start_sec),
+                text=prev.text,
+            )
+
+        segments.append(
+            TranscriptSegment(
+                start=start_sec,
+                end=end_sec,
+                text=cleaned,
+            )
+        )
+
+    return segments
+
+
 def _escape_yaml_string(value: str) -> str:
     """Escape backslashes and double quotes for safe YAML double-quoted scalars."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
