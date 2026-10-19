@@ -64,6 +64,7 @@ That's it! `uv` will automatically download the right Python version and all req
 > ```bash
 > uv tool install git+https://github.com/souzaangelo/yt-transcriber
 > ```
+> *(Note: Always install using the full `git+https://github.com/souzaangelo/yt-transcriber` URL above—this project is distributed directly via GitHub and is not published on PyPI).*
 
 
 ---
