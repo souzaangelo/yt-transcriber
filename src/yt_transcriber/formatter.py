@@ -54,6 +54,12 @@ def normalize_upload_date(raw_date: str) -> str:
     return cleaned or "Unknown"
 
 
+_WINDOWS_RESERVED_STEMS = re.compile(
+    r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$",
+    re.IGNORECASE,
+)
+
+
 def sanitize_filename(title: str, max_length: int = 100) -> str:
     """Sanitize a video title into a safe cross-platform filename stem."""
     # Remove characters invalid on Windows/POSIX filesystems
@@ -62,9 +68,27 @@ def sanitize_filename(title: str, max_length: int = 100) -> str:
     sanitized = re.sub(r"\s+", " ", sanitized).strip(" .")
     if not sanitized:
         return "transcription"
+    if _WINDOWS_RESERVED_STEMS.match(sanitized):
+        sanitized = f"_{sanitized}"
     if len(sanitized) > max_length:
         sanitized = sanitized[:max_length].rstrip(" .")
     return sanitized
+
+
+def resolve_unique_stem(
+    title: str,
+    video_id: str,
+    used_stems: set[str],
+    max_length: int = 100,
+) -> str:
+    """Resolve a collision-free filename stem across a batch or playlist run."""
+    base_stem = sanitize_filename(title, max_length=max_length)
+    candidate = base_stem
+    if candidate.lower() in used_stems:
+        safe_id = sanitize_filename(video_id or "video", max_length=32)
+        candidate = f"{base_stem} [{safe_id}]"
+    used_stems.add(candidate.lower())
+    return candidate
 
 
 def build_initial_prompt(
@@ -263,7 +287,12 @@ def select_best_subtitle_track(
 
 def parse_youtube_json3_subtitles(raw_json: str) -> list[TranscriptSegment]:
     """Parse YouTube's json3 subtitle payload into clean TranscriptSegment items."""
-    data = json.loads(raw_json)
+    try:
+        data = json.loads(raw_json)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
     events = data.get("events")
     if not isinstance(events, list):
         return []
