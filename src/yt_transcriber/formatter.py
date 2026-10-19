@@ -2,6 +2,7 @@
 
 import json
 import re
+from urllib.parse import urlparse
 
 from yt_transcriber.models import (
     BatchItemResult,
@@ -11,6 +12,35 @@ from yt_transcriber.models import (
 )
 
 SUPPORTED_OUTPUT_FORMATS = ("md", "txt", "json", "srt")
+
+_ALLOWED_YOUTUBE_HOSTS = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtu.be",
+        "www.youtu.be",
+    }
+)
+
+
+def validate_youtube_url(url: str) -> str:
+    """Validate that a URL strictly targets an official YouTube HTTP(S) host."""
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme not in ("https", "http")
+        or not host
+        or host not in _ALLOWED_YOUTUBE_HOSTS
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError(
+            f"Unsupported or untrusted URL '{url}'. Only YouTube URLs are allowed."
+        )
+    return cleaned
 
 
 def format_timestamp(seconds: float) -> str:
@@ -339,9 +369,15 @@ def parse_youtube_json3_subtitles(raw_json: str) -> list[TranscriptSegment]:
     return segments
 
 
+def _single_line_text(value: str) -> str:
+    """Collapse control characters and newlines into single spaces."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
+
+
 def _escape_yaml_string(value: str) -> str:
-    """Escape backslashes and double quotes for safe YAML double-quoted scalars."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    """Sanitize control characters and escape quotes for YAML scalars."""
+    single_line = _single_line_text(value)
+    escaped = single_line.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
@@ -355,6 +391,9 @@ def render_markdown(
     formatted_date = normalize_upload_date(metadata.upload_date)
     formatted_duration = format_timestamp(metadata.duration_seconds)
     probability_pct = f"{result.language_probability * 100:.1f}%"
+    clean_title = _single_line_text(metadata.title)
+    clean_channel = _single_line_text(metadata.channel)
+    clean_url = _single_line_text(metadata.url)
 
     paragraphs = group_segments_into_paragraphs(
         result.segments,
@@ -364,20 +403,20 @@ def render_markdown(
 
     lines = [
         "---",
-        f"title: {_escape_yaml_string(metadata.title)}",
-        f"channel: {_escape_yaml_string(metadata.channel)}",
+        f"title: {_escape_yaml_string(clean_title)}",
+        f"channel: {_escape_yaml_string(clean_channel)}",
         f"video_id: {_escape_yaml_string(metadata.video_id)}",
-        f"url: {_escape_yaml_string(metadata.url)}",
+        f"url: {_escape_yaml_string(clean_url)}",
         f"upload_date: {_escape_yaml_string(formatted_date)}",
         f"duration: {_escape_yaml_string(formatted_duration)}",
         f"language: {_escape_yaml_string(result.language)}",
         f"model: {_escape_yaml_string(result.model_name)}",
         "---",
         "",
-        "# " + metadata.title,
+        f"# {clean_title}",
         "",
-        f"- **Channel:** {metadata.channel}",
-        f"- **URL:** {metadata.url}",
+        f"- **Channel:** {clean_channel}",
+        f"- **URL:** {clean_url}",
         f"- **Published date:** {formatted_date}",
         f"- **Duration:** {formatted_duration}",
         f"- **Detected language:** {result.language} ({probability_pct})",

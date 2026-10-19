@@ -474,3 +474,49 @@ def test_parse_youtube_json3_subtitles_handles_malformed_json() -> None:
     assert parse_youtube_json3_subtitles("<html>429 Too Many Requests</html>") == []
     assert parse_youtube_json3_subtitles("[]") == []
     assert parse_youtube_json3_subtitles("null") == []
+
+
+def test_validate_youtube_url_accepts_official_hosts_and_rejects_untrusted() -> None:
+    from yt_transcriber.formatter import validate_youtube_url
+
+    assert (
+        validate_youtube_url("https://www.youtube.com/watch?v=abc123")
+        == "https://www.youtube.com/watch?v=abc123"
+    )
+    assert validate_youtube_url("https://youtu.be/abc123") == "https://youtu.be/abc123"
+    assert (
+        validate_youtube_url("https://music.youtube.com/watch?v=abc123")
+        == "https://music.youtube.com/watch?v=abc123"
+    )
+
+    for malicious_url in (
+        "http://127.0.0.1:8080/internal",
+        "https://evil.example.com/watch?v=abc123",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://user:pass@www.youtube.com/watch?v=abc123",
+        "https://youtube.com.evil.com/watch?v=abc123",
+    ):
+        with pytest.raises(ValueError, match="Only YouTube URLs are allowed"):
+            validate_youtube_url(malicious_url)
+
+
+def test_render_markdown_strips_newlines_in_yaml_frontmatter() -> None:
+    metadata = VideoMetadata(
+        video_id="vid1",
+        title="Malicious Title\ninjected_key: true",
+        channel="Channel\r\nName",
+        url="https://youtu.be/vid1",
+        duration_seconds=10,
+        upload_date="20261018",
+    )
+    result = TranscriptionResult(
+        segments=[],
+        language="en",
+        language_probability=1.0,
+        model_name="small",
+    )
+    md = render_markdown(metadata, result)
+    assert 'title: "Malicious Title injected_key: true"' in md
+    assert 'channel: "Channel Name"' in md
+    assert "\ninjected_key:" not in md

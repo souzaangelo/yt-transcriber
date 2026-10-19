@@ -386,3 +386,20 @@ def test_run_cli_hybrid_with_keep_audio_logs_notice(
     assert exit_code == 0
     captured = capsys.readouterr()
     assert "--keep-audio" in captured.out
+
+
+def test_downloader_rejects_non_youtube_urls(tmp_path: Path) -> None:
+    from yt_transcriber.downloader import (
+        download_audio,
+        fetch_youtube_captions,
+        resolve_video_urls,
+    )
+
+    with pytest.raises(AudioDownloadError, match="Only YouTube URLs are allowed"):
+        resolve_video_urls("https://evil.example.com/playlist?list=123")
+
+    with pytest.raises(AudioDownloadError, match="Only YouTube URLs are allowed"):
+        fetch_youtube_captions("http://127.0.0.1:8000/video")
+
+    with pytest.raises(AudioDownloadError, match="Only YouTube URLs are allowed"):
+        download_audio("file:///C:/Windows/win.ini", tmp_path)
