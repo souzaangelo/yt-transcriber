@@ -302,3 +302,87 @@ def test_run_cli_batch_file_and_playlist_reuses_whisper_model_and_isolates_error
     assert model_load_count == 1  # Model loaded only once and reused!
     assert (out_dir / "Título ok1.md").exists()
     assert (out_dir / "Título ok3.md").exists()
+
+
+def test_run_cli_batch_prevents_overwriting_duplicate_video_titles(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "resolve_video_urls",
+        lambda url, expand_playlist=True: [
+            "https://www.youtube.com/watch?v=dup1",
+            "https://www.youtube.com/watch?v=dup2",
+        ],
+    )
+    monkeypatch.setattr(
+        cli,
+        "fetch_youtube_captions",
+        lambda url, preferred_lang=None: (
+            VideoMetadata(
+                video_id="dup1" if "dup1" in url else "dup2",
+                title="Same Title",
+                channel="Channel",
+                url=url,
+                duration_seconds=30,
+                upload_date="20261018",
+            ),
+            _sample_result(model_name="youtube-manual-captions"),
+        ),
+    )
+
+    out_dir = tmp_path / "dup_out"
+    exit_code = cli.run_cli(
+        [
+            "https://www.youtube.com/playlist?list=PL_DUP",
+            "--hybrid",
+            "--output-dir",
+            str(out_dir),
+            "--quiet",
+        ]
+    )
+
+    assert exit_code == 0
+    assert (out_dir / "Same Title.md").exists()
+    assert (out_dir / "Same Title [dup2].md").exists()
+
+
+def test_run_cli_hybrid_with_keep_audio_logs_notice(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    dummy_audio = tmp_path / "source.m4a"
+    dummy_audio.write_bytes(b"fake-audio")
+
+    monkeypatch.setattr(
+        cli,
+        "download_audio",
+        lambda url, out_dir, show_progress=True: DownloadedAudio(
+            metadata=_sample_metadata(),
+            audio_path=dummy_audio,
+        ),
+    )
+    monkeypatch.setattr(cli, "load_whisper_model", lambda model_name="small": object())
+    monkeypatch.setattr(
+        cli,
+        "transcribe_audio",
+        lambda **kwargs: _sample_result(model_name="small"),
+    )
+
+    out_dir = tmp_path / "keep_hybrid_out"
+    exit_code = cli.run_cli(
+        [
+            "https://www.youtube.com/watch?v=vid123",
+            "--hybrid",
+            "--keep-audio",
+            "--output-dir",
+            str(out_dir),
+            "--no-progress",
+        ]
+    )
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "--keep-audio" in captured.out
