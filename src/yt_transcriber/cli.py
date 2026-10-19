@@ -50,101 +50,101 @@ def _log_step(message: str, quiet: bool = False) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI argument parser with pt-BR user-facing descriptions."""
+    """Build the CLI argument parser with English user-facing descriptions."""
     parser = argparse.ArgumentParser(
         prog="yt-transcriber",
         description=(
-            "Baixa o áudio de vídeos ou playlists do YouTube e gera transcrições "
-            "usando IA local (faster-whisper) ou modo híbrido de legendas."
+            "Download audio from YouTube videos or playlists and generate "
+            "transcripts using local AI (faster-whisper) or hybrid caption mode."
         ),
     )
     parser.add_argument(
         "urls",
         nargs="*",
-        help="Uma ou mais URLs de vídeos ou playlists do YouTube.",
+        help="One or more YouTube video or playlist URLs.",
     )
     parser.add_argument(
         "--batch-file",
         "-b",
         type=Path,
         default=None,
-        help="Arquivo de texto contendo uma URL por linha para processamento em lote.",
+        help="Path to a text file containing one URL per line for batch processing.",
     )
     parser.add_argument(
         "--no-playlist",
         action="store_true",
-        help="Quando uma URL contém vídeo e playlist, processa apenas o vídeo único.",
+        help=(
+            "When a URL points to a video inside a playlist, "
+            "transcribe only that single video."
+        ),
     )
     parser.add_argument(
         "--model",
         "-m",
         default="small",
         choices=SUPPORTED_MODELS,
-        help="Tamanho do modelo Whisper local (padrão: small).",
+        help="Local Whisper model size (default: small).",
     )
     parser.add_argument(
         "--lang",
         "-l",
         default=None,
-        help="Código do idioma (ex.: pt, en). Se omitido, detecta automaticamente.",
+        help="Language code (e.g. pt, en). Auto-detected when omitted.",
     )
     parser.add_argument(
         "--format",
         "-f",
         default="md",
         help=(
-            "Formato(s) de saída separados por vírgula: "
-            "md, txt, json, srt ou all (padrão: md)."
+            "Comma-separated output format(s): "
+            "md, txt, json, srt, or all (default: md)."
         ),
     )
     parser.add_argument(
         "--hybrid",
         action="store_true",
         help=(
-            "Tenta extrair legendas existentes do YouTube primeiro; "
-            "usa o faster-whisper local apenas como fallback se não houver legenda."
+            "Fetch existing YouTube captions first; "
+            "fall back to local faster-whisper only if captions are unavailable."
         ),
     )
     parser.add_argument(
         "--prompt",
         default=None,
-        help="Contexto adicional (initial_prompt) para guiar o vocabulário do Whisper.",
+        help="Additional context (initial_prompt) to guide Whisper vocabulary.",
     )
     parser.add_argument(
         "--no-auto-prompt",
         action="store_true",
-        help="Desativa a injeção automática de título/tags do vídeo no prompt inicial.",
+        help="Disable automatic injection of video title/tags into the initial prompt.",
     )
     parser.add_argument(
         "--hotwords",
         default=None,
-        help=(
-            "Lista de termos/jargões separados por vírgula "
-            "para destacar na transcrição."
-        ),
+        help="Comma-separated list of terms or jargon to boost during transcription.",
     )
     parser.add_argument(
         "--output-dir",
         "-o",
         type=Path,
         default=Path("output"),
-        help="Diretório onde os arquivos serão salvos (padrão: ./output).",
+        help="Directory where output files will be saved (default: ./output).",
     )
     parser.add_argument(
         "--keep-audio",
         action="store_true",
-        help="Mantém o arquivo de áudio baixado no diretório de saída.",
+        help="Keep the downloaded audio file in the output directory.",
     )
     parser.add_argument(
         "--quiet",
         "-q",
         action="store_true",
-        help="Oculta barras de progresso e mensagens intermediárias.",
+        help="Suppress progress bars and intermediate status messages.",
     )
     parser.add_argument(
         "--no-progress",
         action="store_true",
-        help="Desativa apenas as barras de progresso interativas.",
+        help="Disable interactive progress bars while keeping status messages.",
     )
     parser.add_argument(
         "--version",
@@ -181,13 +181,13 @@ def _process_single_video(
         # Hybrid mode: attempt fast YouTube caption extraction first
         if args.hybrid and args.keep_audio:
             _log_step(
-                "      Nota: --keep-audio exige download do áudio; "
-                "usando transcrição local para este vídeo.",
+                "      Note: --keep-audio requires downloading the audio stream; "
+                "using local Whisper transcription for this video.",
                 quiet=quiet,
             )
         elif args.hybrid and not args.keep_audio:
             _log_step(
-                f"[1/4] Modo híbrido: verificando legendas para {url} ...",
+                f"[1/4] Hybrid mode: checking YouTube captions for {url} ...",
                 quiet=quiet,
             )
             cap_start = time.perf_counter()
@@ -197,7 +197,7 @@ def _process_single_video(
                     preferred_lang=args.lang,
                 )
             except AudioDownloadError as exc:
-                msg = f"Erro ao consultar legendas: {exc}"
+                msg = f"Failed to check captions: {exc}"
                 print(f"{_now_stamp()} {msg}", file=sys.stderr)
                 return BatchItemResult(
                     url=url,
@@ -213,27 +213,27 @@ def _process_single_video(
                 duration_label = format_timestamp(metadata.duration_seconds)
                 cap_time_label = format_elapsed_time(cap_elapsed)
                 _log_step(
-                    f"      Vídeo: '{metadata.title}' ({metadata.channel}) | "
-                    f"Duração: {duration_label}",
+                    f"      Video: '{metadata.title}' ({metadata.channel}) | "
+                    f"Duration: {duration_label}",
                     quiet=quiet,
                 )
                 _log_step(
-                    f"[2/4] Legenda obtida ({result.model_name}, "
-                    f"idioma: {result.language}) em {cap_time_label}! "
-                    "Pulando Whisper.",
+                    f"[2/4] Captions retrieved ({result.model_name}, "
+                    f"lang: {result.language}) in {cap_time_label}! "
+                    "Skipping Whisper.",
                     quiet=quiet,
                 )
             else:
                 _log_step(
-                    "      Nenhuma legenda compatível encontrada. "
-                    "Iniciando fallback para faster-whisper local...",
+                    "      No matching captions found. "
+                    "Falling back to local faster-whisper...",
                     quiet=quiet,
                 )
 
         if result is None:
             # Step 1: Download audio and extract metadata
             _log_step(
-                f"[1/4] Extraindo metadados e baixando áudio: {url}",
+                f"[1/4] Extracting metadata and downloading audio: {url}",
                 quiet=quiet,
             )
             dl_start = time.perf_counter()
@@ -245,7 +245,7 @@ def _process_single_video(
                 )
             except AudioDownloadError as exc:
                 print(
-                    f"{_now_stamp()} Erro ao baixar o áudio: {exc}",
+                    f"{_now_stamp()} Audio download failed: {exc}",
                     file=sys.stderr,
                 )
                 return BatchItemResult(
@@ -260,15 +260,15 @@ def _process_single_video(
             duration_label = format_timestamp(metadata.duration_seconds)
             dl_time_label = format_elapsed_time(dl_elapsed)
             _log_step(
-                f"      Vídeo: '{metadata.title}' ({metadata.channel}) | "
-                f"Duração: {duration_label} | Concluído em {dl_time_label}",
+                f"      Video: '{metadata.title}' ({metadata.channel}) | "
+                f"Duration: {duration_label} | Completed in {dl_time_label}",
                 quiet=quiet,
             )
 
             # Step 2: Load local Whisper model (cached across batch items)
             if not shared_model_holder:
                 _log_step(
-                    f"[2/4] Carregando modelo Whisper '{args.model}' (CPU int8)...",
+                    f"[2/4] Loading Whisper model '{args.model}' (CPU int8)...",
                     quiet=quiet,
                 )
                 model_start = time.perf_counter()
@@ -276,7 +276,7 @@ def _process_single_video(
                     loaded_model = load_whisper_model(model_name=args.model)
                 except TranscriptionError as exc:
                     print(
-                        f"{_now_stamp()} Erro ao carregar o modelo: {exc}",
+                        f"{_now_stamp()} Failed to load model: {exc}",
                         file=sys.stderr,
                     )
                     return BatchItemResult(
@@ -289,12 +289,12 @@ def _process_single_video(
                 model_elapsed = time.perf_counter() - model_start
                 shared_model_holder.append(loaded_model)
                 _log_step(
-                    f"      Modelo pronto em {format_elapsed_time(model_elapsed)}",
+                    f"      Model ready in {format_elapsed_time(model_elapsed)}",
                     quiet=quiet,
                 )
             else:
                 _log_step(
-                    f"[2/4] Reutilizando modelo Whisper '{args.model}' em memória...",
+                    f"[2/4] Reusing cached Whisper model '{args.model}' in memory...",
                     quiet=quiet,
                 )
 
@@ -310,7 +310,7 @@ def _process_single_video(
 
             # Step 3: Transcribe audio with VAD and progress bar
             _log_step(
-                f"[3/4] Transcrevendo áudio (duração total: {duration_label})...",
+                f"[3/4] Transcribing audio (total duration: {duration_label})...",
                 quiet=quiet,
             )
             tr_start = time.perf_counter()
@@ -326,7 +326,7 @@ def _process_single_video(
                 )
             except TranscriptionError as exc:
                 print(
-                    f"{_now_stamp()} Erro durante a transcrição: {exc}",
+                    f"{_now_stamp()} Transcription failed: {exc}",
                     file=sys.stderr,
                 )
                 return BatchItemResult(
@@ -338,7 +338,7 @@ def _process_single_video(
                 )
             tr_elapsed = time.perf_counter() - tr_start
             _log_step(
-                f"      Transcrição concluída em {format_elapsed_time(tr_elapsed)}",
+                f"      Transcription completed in {format_elapsed_time(tr_elapsed)}",
                 quiet=quiet,
             )
 
@@ -348,7 +348,7 @@ def _process_single_video(
         # Step 4: Render and save requested output files
         formats_label = ", ".join(f".{fmt}" for fmt in output_formats)
         _log_step(
-            f"[4/4] Formatando e salvando arquivo(s) ({formats_label})...",
+            f"[4/4] Formatting and saving file(s) ({formats_label})...",
             quiet=quiet,
         )
         paragraphs = group_segments_into_paragraphs(result.segments)
@@ -409,7 +409,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     try:
         output_formats = parse_output_formats(args.format)
     except ValueError as exc:
-        print(f"Erro nos parâmetros de formato: {exc}", file=sys.stderr)
+        print(f"Format error: {exc}", file=sys.stderr)
         return 2
 
     raw_urls: list[str] = list(args.urls or [])
@@ -417,7 +417,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         batch_path: Path = args.batch_file
         if not batch_path.exists():
             print(
-                f"Arquivo de lote não encontrado: {batch_path}",
+                f"Batch file not found: {batch_path}",
                 file=sys.stderr,
             )
             return 2
@@ -428,7 +428,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if not raw_urls:
         print(
-            "Erro: informe ao menos uma URL ou use --batch-file.",
+            "Error: provide at least one URL or use --batch-file.",
             file=sys.stderr,
         )
         return 2
@@ -448,13 +448,13 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             )
         except AudioDownloadError as exc:
             print(
-                f"{_now_stamp()} Erro ao expandir playlist '{raw_url}': {exc}",
+                f"{_now_stamp()} Failed to expand playlist '{raw_url}': {exc}",
                 file=sys.stderr,
             )
             return 1
         if len(resolved) > 1:
             _log_step(
-                f"Playlist detectada ({len(resolved)} vídeos): {raw_url}",
+                f"Playlist detected ({len(resolved)} videos): {raw_url}",
                 quiet=quiet,
             )
         for video_url in resolved:
@@ -474,7 +474,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         if is_batch and not quiet:
             print()
             _log_step(
-                f"=== Processando vídeo {idx}/{len(expanded_urls)}: {video_url} ===",
+                f"=== Processing video {idx}/{len(expanded_urls)}: {video_url} ===",
                 quiet=quiet,
             )
         item_res = _process_single_video(

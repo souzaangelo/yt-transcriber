@@ -95,6 +95,9 @@ def test_build_initial_prompt_includes_metadata_and_strips_urls() -> None:
     assert "https://exemplo.com/curso" not in prompt
     assert "sobre The Boys e RPM." in prompt
     assert "Glossário: thumb, outlier." in prompt
+    # Ensure no language-specific labels are injected into Whisper's prompt
+    assert "Título:" not in prompt
+    assert "Canal:" not in prompt
 
 
 def test_group_segments_into_paragraphs_merges_and_splits_on_punctuation() -> None:
@@ -152,7 +155,8 @@ def test_render_markdown_includes_frontmatter_and_paragraphs() -> None:
     assert 'title: "Aula de \\"Python\\" & IA"' in md
     assert 'upload_date: "2026-10-18"' in md
     assert 'duration: "02:05"' in md
-    assert "- **Idioma detectado:** pt (98.4%)" in md
+    assert "- **Detected language:** pt (98.4%)" in md
+    assert "## Transcript" in md
     assert "[00:00] Bem-vindos à aula. Vamos começar o código." in md
 
 
@@ -199,7 +203,7 @@ def test_parse_output_formats_valid_and_invalid() -> None:
     assert parse_output_formats("md") == ["md"]
     assert parse_output_formats("md, txt, json") == ["md", "txt", "json"]
     assert parse_output_formats("all") == ["md", "txt", "json", "srt"]
-    with pytest.raises(ValueError, match="Formato inválido"):
+    with pytest.raises(ValueError, match="Invalid output format"):
         parse_output_formats("md,pdf")
 
 
@@ -233,14 +237,14 @@ def test_build_summary_card_includes_metrics_and_paths() -> None:
         audio_path="D:/output/Vídeo de Teste.m4a",
     )
 
-    assert "RESUMO DA TRANSCRIÇÃO" in card
+    assert "TRANSCRIPTION SUMMARY" in card
     assert "Vídeo de Teste" in card
     assert "03:20" in card
-    assert "pt (99.0%) | Modelo: base" in card
-    assert "1 blocos (2 segmentos)" in card
-    assert "(2.0x tempo real)" in card
-    assert "Arquivo [1]:  D:/output/Vídeo de Teste.md" in card
-    assert "Arquivo [2]:  D:/output/Vídeo de Teste.json" in card
+    assert "pt (99.0%) | Model: base" in card
+    assert "1 blocks (2 segments)" in card
+    assert "(2.0x real-time)" in card
+    assert "Output [1]:   D:/output/Vídeo de Teste.md" in card
+    assert "Output [2]:   D:/output/Vídeo de Teste.json" in card
     assert "D:/output/Vídeo de Teste.m4a" in card
 
 
@@ -357,7 +361,7 @@ def test_render_outputs_with_empty_segments() -> None:
     )
 
     md = render_markdown(metadata, empty_result)
-    assert "*(Nenhum conteúdo de fala detectado no áudio.)*" in md
+    assert "*(No speech content detected in audio.)*" in md
     assert render_txt(empty_result) == ""
     assert render_srt(empty_result) == ""
 
@@ -432,16 +436,16 @@ def test_build_batch_summary_card_formats_success_and_failure() -> None:
             url="https://youtu.be/v2",
             success=False,
             elapsed_seconds=1.1,
-            error_message="Vídeo privado",
+            error_message="Private video",
         ),
     ]
     card = build_batch_summary_card(items, total_seconds=6.3)
-    assert "RESUMO DO LOTE / PLAYLIST" in card
-    assert "Total de vídeos: 2" in card
-    assert "Sucesso:         1" in card
-    assert "Falhas:          1" in card
-    assert "[OK]   (1/2) Vídeo 1 (5.2s)" in card
-    assert "[ERRO] (2/2) https://youtu.be/v2 -> Vídeo privado" in card
+    assert "BATCH / PLAYLIST SUMMARY" in card
+    assert "Total videos: 2" in card
+    assert "Succeeded:    1" in card
+    assert "Failed:       1" in card
+    assert "[OK]    (1/2) Vídeo 1 (5.2s)" in card
+    assert "[ERROR] (2/2) https://youtu.be/v2 -> Private video" in card
 
 
 def test_sanitize_filename_guards_windows_reserved_names() -> None:
