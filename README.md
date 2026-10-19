@@ -60,6 +60,12 @@ uv sync
 
 That's it! `uv` will automatically download the right Python version and all required AI libraries inside an isolated folder without cluttering your computer.
 
+> **Alternative (Global CLI Install without cloning):** If you already have `uv` and `git` installed, you can also install `yt-transcriber` directly as a standalone command from anywhere:
+> ```bash
+> uv tool install git+https://github.com/souzaangelo/yt-transcriber
+> ```
+
+
 ---
 
 ## 📖 How to Use (Everyday Examples)
@@ -216,3 +222,20 @@ uv run ruff format --check .
 # Run automated tests
 uv run pytest
 ```
+
+---
+
+## ⚖️ Disclaimer & Legal Notice
+
+`yt-transcriber` is an independent open-source tool created strictly for **personal study, research, accessibility, and educational purposes**.
+
+- Users are solely responsible for complying with [YouTube's Terms of Service](https://www.youtube.com/t/terms) and applicable local copyright laws when downloading audio or captions.
+- Do not use this tool to redistribute copyrighted content without the permission of the respective rights holders.
+- This project is not affiliated with, endorsed by, or sponsored by YouTube, Google, or OpenAI.
+
+---
+
+## 📄 License
+
+Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for full details.
+
