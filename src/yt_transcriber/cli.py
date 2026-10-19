@@ -27,7 +27,7 @@ from yt_transcriber.formatter import (
     parse_output_formats,
     parse_url_list,
     render_output,
-    sanitize_filename,
+    resolve_unique_stem,
 )
 from yt_transcriber.models import BatchItemResult
 from yt_transcriber.transcriber import (
@@ -164,6 +164,7 @@ def _process_single_video(
     show_progress: bool,
     shared_model_holder: list[Any],
     is_batch: bool,
+    used_stems: set[str] | None = None,
 ) -> BatchItemResult:
     """Process a single video URL and return a BatchItemResult."""
     video_start = time.perf_counter()
@@ -178,7 +179,13 @@ def _process_single_video(
         downloaded = None
 
         # Hybrid mode: attempt fast YouTube caption extraction first
-        if args.hybrid and not args.keep_audio:
+        if args.hybrid and args.keep_audio:
+            _log_step(
+                "      Nota: --keep-audio exige download do áudio; "
+                "usando transcrição local para este vídeo.",
+                quiet=quiet,
+            )
+        elif args.hybrid and not args.keep_audio:
             _log_step(
                 f"[1/4] Modo híbrido: verificando legendas para {url} ...",
                 quiet=quiet,
@@ -345,7 +352,12 @@ def _process_single_video(
             quiet=quiet,
         )
         paragraphs = group_segments_into_paragraphs(result.segments)
-        safe_stem = sanitize_filename(metadata.title)
+        active_stems = used_stems if used_stems is not None else set()
+        safe_stem = resolve_unique_stem(
+            metadata.title,
+            metadata.video_id,
+            active_stems,
+        )
 
         saved_paths: list[str] = []
         for fmt in output_formats:
@@ -454,6 +466,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     is_batch = len(expanded_urls) > 1
     shared_model_holder: list[Any] = []
+    used_stems: set[str] = set()
     batch_results: list[BatchItemResult] = []
     batch_start = time.perf_counter()
 
@@ -473,6 +486,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             show_progress=show_progress,
             shared_model_holder=shared_model_holder,
             is_batch=is_batch,
+            used_stems=used_stems,
         )
         batch_results.append(item_res)
 

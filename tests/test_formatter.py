@@ -442,3 +442,31 @@ def test_build_batch_summary_card_formats_success_and_failure() -> None:
     assert "Falhas:          1" in card
     assert "[OK]   (1/2) Vídeo 1 (5.2s)" in card
     assert "[ERRO] (2/2) https://youtu.be/v2 -> Vídeo privado" in card
+
+
+def test_sanitize_filename_guards_windows_reserved_names() -> None:
+    assert sanitize_filename("CON") == "_CON"
+    assert sanitize_filename("  aux  ") == "_aux"
+    assert sanitize_filename("com1") == "_com1"
+    assert sanitize_filename("LPT9") == "_LPT9"
+    # Non-reserved prefixes remain untouched
+    assert sanitize_filename("CONSOLE") == "CONSOLE"
+
+
+def test_resolve_unique_stem_disambiguates_duplicate_titles() -> None:
+    from yt_transcriber.formatter import resolve_unique_stem
+
+    used: set[str] = set()
+    first = resolve_unique_stem("Aula 01", "vidA", used)
+    second = resolve_unique_stem("Aula 01", "vidB", used)
+    third = resolve_unique_stem("aula 01", "vidC", used)
+
+    assert first == "Aula 01"
+    assert second == "Aula 01 [vidB]"
+    assert third == "aula 01 [vidC]"
+
+
+def test_parse_youtube_json3_subtitles_handles_malformed_json() -> None:
+    assert parse_youtube_json3_subtitles("<html>429 Too Many Requests</html>") == []
+    assert parse_youtube_json3_subtitles("[]") == []
+    assert parse_youtube_json3_subtitles("null") == []
