@@ -92,7 +92,7 @@ def transcribe_audio(
             pbar = tqdm(
                 total=total_duration,
                 unit="s",
-                desc="  Áudio processado",
+                desc="  Processed audio",
                 bar_format=(
                     "{desc}: {percentage:3.0f}%|{bar}| "
                     "{n_fmt}/{total_fmt}s [{elapsed}<{remaining}, {postfix}]"
