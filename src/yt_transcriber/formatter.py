@@ -96,7 +96,7 @@ def build_initial_prompt(
     custom_prompt: str | None = None,
     max_length: int = 450,
 ) -> str:
-    """Build a concise semantic context prompt from video metadata for Whisper.
+    """Build a concise, language-neutral semantic context prompt for Whisper.
 
     Strips URLs from the video description and combines title, channel, tags,
     description excerpt, and optional custom user prompt within `max_length`
@@ -105,21 +105,21 @@ def build_initial_prompt(
     parts: list[str] = []
 
     if metadata.title and metadata.title != "Untitled Video":
-        parts.append(f"Título: {metadata.title}.")
+        parts.append(f"{metadata.title.rstrip('.')}.")
 
     if metadata.channel and metadata.channel != "Unknown Channel":
-        parts.append(f"Canal: {metadata.channel}.")
+        parts.append(f"{metadata.channel.rstrip('.')}.")
 
     if metadata.tags:
         top_tags = ", ".join(metadata.tags[:12])
-        parts.append(f"Termos e tags: {top_tags}.")
+        parts.append(f"{top_tags.rstrip('.')}.")
 
     if metadata.description:
         # Remove URLs and collapse whitespace to extract clean semantic context
         clean_desc = re.sub(r"https?://\S+", "", metadata.description)
         clean_desc = re.sub(r"\s+", " ", clean_desc).strip()
         if clean_desc:
-            parts.append(f"Contexto: {clean_desc[:200]}.")
+            parts.append(f"{clean_desc[:200].rstrip('.')}.")
 
     if custom_prompt and custom_prompt.strip():
         parts.append(custom_prompt.strip())
@@ -374,21 +374,21 @@ def render_markdown(
         f"model: {_escape_yaml_string(result.model_name)}",
         "---",
         "",
-        f"# {metadata.title}",
+        "# " + metadata.title,
         "",
-        f"- **Canal:** {metadata.channel}",
+        f"- **Channel:** {metadata.channel}",
         f"- **URL:** {metadata.url}",
-        f"- **Data de publicação:** {formatted_date}",
-        f"- **Duração:** {formatted_duration}",
-        f"- **Idioma detectado:** {result.language} ({probability_pct})",
-        f"- **Modelo Whisper:** {result.model_name}",
+        f"- **Published date:** {formatted_date}",
+        f"- **Duration:** {formatted_duration}",
+        f"- **Detected language:** {result.language} ({probability_pct})",
+        f"- **Whisper model:** {result.model_name}",
         "",
-        "## Transcrição",
+        "## Transcript",
         "",
     ]
 
     if not paragraphs:
-        lines.append("*(Nenhum conteúdo de fala detectado no áudio.)*")
+        lines.append("*(No speech content detected in audio.)*")
     else:
         for index, paragraph in enumerate(paragraphs):
             timestamp = format_timestamp(paragraph.start)
@@ -522,7 +522,7 @@ def parse_output_formats(raw_format: str) -> list[str]:
         else:
             valid_list = ", ".join((*SUPPORTED_OUTPUT_FORMATS, "all"))
             raise ValueError(
-                f"Formato inválido '{token}'. Escolha entre: {valid_list}."
+                f"Invalid output format '{token}'. Choose from: {valid_list}."
             )
     return resolved
 
@@ -538,7 +538,7 @@ def build_summary_card(
     output_paths: list[str] | None = None,
     audio_path: str | None = None,
 ) -> str:
-    """Build a formatted pt-BR terminal summary card with execution metrics."""
+    """Build a formatted English terminal summary card with execution metrics."""
     duration_str = format_timestamp(metadata.duration_seconds)
     prob_pct = f"{result.language_probability * 100:.1f}%"
     dl_str = format_elapsed_time(download_seconds)
@@ -548,7 +548,7 @@ def build_summary_card(
     speed_info = ""
     if transcription_seconds > 0 and metadata.duration_seconds > 0:
         speed_factor = metadata.duration_seconds / transcription_seconds
-        speed_info = f" ({speed_factor:.1f}x tempo real)"
+        speed_info = f" ({speed_factor:.1f}x real-time)"
 
     paths_to_show = list(output_paths or [])
     if not paths_to_show and markdown_path:
@@ -557,25 +557,25 @@ def build_summary_card(
     border = "=" * 60
     lines = [
         border,
-        "RESUMO DA TRANSCRIÇÃO",
+        "TRANSCRIPTION SUMMARY",
         border,
-        f"  Vídeo:        {metadata.title}",
-        f"  Canal:        {metadata.channel}",
-        f"  Duração:      {duration_str}",
-        f"  Idioma:       {result.language} ({prob_pct}) | Modelo: {result.model_name}",
-        f"  Parágrafos:   {paragraph_count} blocos ({len(result.segments)} segmentos)",
+        f"  Video:        {metadata.title}",
+        f"  Channel:      {metadata.channel}",
+        f"  Duration:     {duration_str}",
+        f"  Language:     {result.language} ({prob_pct}) | Model: {result.model_name}",
+        f"  Paragraphs:   {paragraph_count} blocks ({len(result.segments)} segments)",
         (
-            f"  Tempo total:  {tot_str} "
-            f"(download: {dl_str} | transcrição: {tr_str}{speed_info})"
+            f"  Total time:   {tot_str} "
+            f"(download: {dl_str} | transcription: {tr_str}{speed_info})"
         ),
     ]
     if len(paths_to_show) == 1:
-        lines.append(f"  Arquivo:      {paths_to_show[0]}")
+        lines.append(f"  Output:       {paths_to_show[0]}")
     else:
         for idx, path_str in enumerate(paths_to_show, start=1):
-            lines.append(f"  Arquivo [{idx}]:  {path_str}")
+            lines.append(f"  Output [{idx}]:   {path_str}")
     if audio_path:
-        lines.append(f"  Áudio salvo:  {audio_path}")
+        lines.append(f"  Saved audio:  {audio_path}")
     lines.append(border)
     return "\n".join(lines)
 
@@ -630,7 +630,7 @@ def build_batch_summary_card(
     items: list[BatchItemResult],
     total_seconds: float,
 ) -> str:
-    """Build a consolidated pt-BR summary card for a batch or playlist execution."""
+    """Build a consolidated English summary card for a batch or playlist execution."""
     total_count = len(items)
     succeeded = [item for item in items if item.success]
     failed = [item for item in items if not item.success]
@@ -639,21 +639,21 @@ def build_batch_summary_card(
     border = "=" * 60
     lines = [
         border,
-        "RESUMO DO LOTE / PLAYLIST",
+        "BATCH / PLAYLIST SUMMARY",
         border,
-        f"  Total de vídeos: {total_count}",
-        f"  Sucesso:         {len(succeeded)}",
-        f"  Falhas:          {len(failed)}",
-        f"  Tempo total:     {tot_str}",
+        f"  Total videos: {total_count}",
+        f"  Succeeded:    {len(succeeded)}",
+        f"  Failed:       {len(failed)}",
+        f"  Total time:   {tot_str}",
         "-" * 60,
     ]
     for idx, item in enumerate(items, start=1):
         dur_str = format_elapsed_time(item.elapsed_seconds)
         if item.success:
             label = item.title or item.url
-            lines.append(f"  [OK]   ({idx}/{total_count}) {label} ({dur_str})")
+            lines.append(f"  [OK]    ({idx}/{total_count}) {label} ({dur_str})")
         else:
-            err = item.error_message or "Erro desconhecido"
-            lines.append(f"  [ERRO] ({idx}/{total_count}) {item.url} -> {err}")
+            err = item.error_message or "Unknown error"
+            lines.append(f"  [ERROR] ({idx}/{total_count}) {item.url} -> {err}")
     lines.append(border)
     return "\n".join(lines)
