@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
-    "av<17",
+    "av<20",
     "faster-whisper>=1.2.1",
     "yt-dlp>=2026.8.19",
 ]
