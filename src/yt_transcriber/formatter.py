@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from urllib.parse import urlparse
 
 from yt_transcriber.models import (
@@ -92,8 +93,10 @@ _WINDOWS_RESERVED_STEMS = re.compile(
 
 def sanitize_filename(title: str, max_length: int = 100) -> str:
     """Sanitize a video title into a safe cross-platform filename stem."""
+    # Normalize decomposed combining marks (e.g. U+0301) into canonical NFC form
+    normalized = unicodedata.normalize("NFC", title)
     # Remove characters invalid on Windows/POSIX filesystems
-    sanitized = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", title)
+    sanitized = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", normalized)
     # Collapse whitespace into single spaces and strip leading/trailing dots or spaces
     sanitized = re.sub(r"\s+", " ", sanitized).strip(" .")
     if not sanitized:
