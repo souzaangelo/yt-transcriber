@@ -1,5 +1,6 @@
 """I/O boundary for downloading YouTube audio, captions, and metadata via yt-dlp."""
 
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -32,14 +33,19 @@ def _build_video_metadata(info: dict[str, Any], fallback_url: str) -> VideoMetad
     raw_tags = info.get("tags") or []
     tags = tuple(str(tag).strip() for tag in raw_tags if str(tag).strip())
 
+    raw_title = " ".join(
+        str(info.get("title") or "Untitled Video").splitlines()
+    ).strip()
+    raw_channel = " ".join(
+        str(
+            info.get("uploader") or info.get("channel") or "Unknown Channel"
+        ).splitlines()
+    ).strip()
+
     return VideoMetadata(
         video_id=str(info.get("id") or "unknown").strip(),
-        title=" ".join(str(info.get("title") or "Untitled Video").splitlines()).strip(),
-        channel=" ".join(
-            str(
-                info.get("uploader") or info.get("channel") or "Unknown Channel"
-            ).splitlines()
-        ).strip(),
+        title=unicodedata.normalize("NFC", raw_title),
+        channel=unicodedata.normalize("NFC", raw_channel),
         url=str(info.get("webpage_url") or fallback_url).strip(),
         duration_seconds=int(info.get("duration") or 0),
         upload_date=str(info.get("upload_date") or "").strip(),
