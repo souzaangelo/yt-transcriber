@@ -1,6 +1,6 @@
 """YouTube audio downloader and local AI transcriber."""
 
-__version__ = "0.1.0"
+__version__ = "0.7.0"
 
 
 def main() -> None:

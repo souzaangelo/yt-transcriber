@@ -134,7 +134,7 @@ uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID" -f all
 If a video mentions uncommon names, brands, or slang that the AI might misspell, give it a hint with `--hotwords`:
 
 ```bash
-uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID" --hotwords "Antigravity, Canal Dark, FastAPI"
+uv run yt-transcriber "https://www.youtube.com/watch?v=VIDEO_ID" --hotwords "FastAPI, PyTorch, Kubernetes"
 ```
 
 ---

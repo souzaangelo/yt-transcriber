@@ -1,6 +1,6 @@
 [project]
 name = "yt-transcriber"
-version = "0.1.0"
+version = "0.7.0"
 description = "YouTube audio downloader and local AI transcriber (faster-whisper) to Markdown, TXT, SRT, and JSON"
 readme = "README.md"
 license = "MIT"
