@@ -520,3 +520,11 @@ def test_render_markdown_strips_newlines_in_yaml_frontmatter() -> None:
     assert 'title: "Malicious Title injected_key: true"' in md
     assert 'channel: "Channel Name"' in md
     assert "\ninjected_key:" not in md
+
+
+def test_sanitize_filename_normalizes_combining_characters() -> None:
+    # Decomposed NFD combining acute accent (U+0301) should normalize to NFC
+    decomposed = "Cafe\u0301 com Aca\u0303o"
+    result = sanitize_filename(decomposed)
+    assert result == "Café com Acão"
+    assert "\u0301" not in result

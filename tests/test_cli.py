@@ -403,3 +403,109 @@ def test_downloader_rejects_non_youtube_urls(tmp_path: Path) -> None:
 
     with pytest.raises(AudioDownloadError, match="Only YouTube URLs are allowed"):
         download_audio("file:///C:/Windows/win.ini", tmp_path)
+
+
+def test_run_cli_handles_non_cp1252_title_on_windows_console(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import io
+
+    decomposed_title = "Vi\u0301deo com Cafe\u0301 \U0001f680"
+    meta = VideoMetadata(
+        video_id="enc123",
+        title=decomposed_title,
+        channel="Canal \u0301 Teste",
+        url="https://www.youtube.com/watch?v=enc123",
+        duration_seconds=45,
+        upload_date="20261018",
+    )
+    monkeypatch.setattr(
+        cli,
+        "fetch_youtube_captions",
+        lambda url, preferred_lang=None: (
+            meta,
+            _sample_result(model_name="youtube-manual-captions"),
+        ),
+    )
+
+    out_buf = io.BytesIO()
+    err_buf = io.BytesIO()
+    cp1252_stdout = io.TextIOWrapper(out_buf, encoding="cp1252", errors="strict")
+    cp1252_stderr = io.TextIOWrapper(err_buf, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(cli.sys, "stdout", cp1252_stdout)
+    monkeypatch.setattr(cli.sys, "stderr", cp1252_stderr)
+
+    out_dir = tmp_path / "cp1252_out"
+    exit_code = cli.run_cli(
+        [
+            "https://www.youtube.com/watch?v=enc123",
+            "--hybrid",
+            "--output-dir",
+            str(out_dir),
+            "--no-progress",
+        ]
+    )
+
+    cp1252_stdout.flush()
+    cp1252_stderr.flush()
+    rendered_stdout = out_buf.getvalue().decode("cp1252")
+
+    assert exit_code == 0
+    assert "TRANSCRIPTION SUMMARY" in rendered_stdout
+    assert len(list(out_dir.glob("*.md"))) == 1
+
+
+def test_run_cli_batch_records_unexpected_item_exception_in_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "resolve_video_urls",
+        lambda url, expand_playlist=True: [
+            "https://www.youtube.com/watch?v=ok1",
+            "https://www.youtube.com/watch?v=crash2",
+            "https://www.youtube.com/watch?v=ok3",
+        ],
+    )
+
+    def _mock_fetch(
+        url: str, preferred_lang: str | None = None
+    ) -> tuple[VideoMetadata, TranscriptionResult]:
+        if "crash2" in url:
+            raise RuntimeError("unexpected encoding crash")
+        vid_id = "ok1" if "ok1" in url else "ok3"
+        meta = VideoMetadata(
+            video_id=vid_id,
+            title=f"Video {vid_id}",
+            channel="Channel",
+            url=url,
+            duration_seconds=30,
+            upload_date="20261018",
+        )
+        return meta, _sample_result(model_name="youtube-manual-captions")
+
+    monkeypatch.setattr(cli, "fetch_youtube_captions", _mock_fetch)
+
+    out_dir = tmp_path / "batch_crash_out"
+    exit_code = cli.run_cli(
+        [
+            "https://www.youtube.com/playlist?list=PL_CRASH",
+            "--hybrid",
+            "--output-dir",
+            str(out_dir),
+            "--no-progress",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert (out_dir / "Video ok1.md").exists()
+    assert (out_dir / "Video ok3.md").exists()
+    assert "Failed:       1" in captured.out
+    assert (
+        "[ERROR] (2/3) https://www.youtube.com/watch?v=crash2 -> "
+        "unexpected encoding crash"
+    ) in captured.out
