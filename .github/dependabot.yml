@@ -9,3 +9,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Keep av<17 for compatibility with faster-whisper 1.2.1
+      - dependency-name: "av"
+        versions: [">= 17.0.0"]
+
