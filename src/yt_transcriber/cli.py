@@ -8,7 +8,7 @@ import time
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from yt_transcriber import __version__
 from yt_transcriber.downloader import (
@@ -43,10 +43,26 @@ def _now_stamp() -> str:
     return datetime.now().strftime("[%H:%M:%S]")
 
 
+def _safe_print(
+    text: str = "",
+    *,
+    stream: TextIO | None = None,
+    flush: bool = False,
+) -> None:
+    """Write a line to stdout/stderr without crashing on legacy console encodings."""
+    target = stream if stream is not None else sys.stdout
+    try:
+        print(text, file=target, flush=flush)
+    except UnicodeEncodeError:
+        encoding = getattr(target, "encoding", None) or "utf-8"
+        safe_text = text.encode(encoding, errors="replace").decode(encoding)
+        print(safe_text, file=target, flush=flush)
+
+
 def _log_step(message: str, quiet: bool = False) -> None:
     """Print a timestamped status message unless quiet mode is active."""
     if not quiet:
-        print(f"{_now_stamp()} {message}", flush=True)
+        _safe_print(f"{_now_stamp()} {message}", flush=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -198,7 +214,7 @@ def _process_single_video(
                 )
             except AudioDownloadError as exc:
                 msg = f"Failed to check captions: {exc}"
-                print(f"{_now_stamp()} {msg}", file=sys.stderr)
+                _safe_print(f"{_now_stamp()} {msg}", stream=sys.stderr)
                 return BatchItemResult(
                     url=url,
                     success=False,
@@ -244,9 +260,9 @@ def _process_single_video(
                     show_progress=show_progress,
                 )
             except AudioDownloadError as exc:
-                print(
+                _safe_print(
                     f"{_now_stamp()} Audio download failed: {exc}",
-                    file=sys.stderr,
+                    stream=sys.stderr,
                 )
                 return BatchItemResult(
                     url=url,
@@ -275,9 +291,9 @@ def _process_single_video(
                 try:
                     loaded_model = load_whisper_model(model_name=args.model)
                 except TranscriptionError as exc:
-                    print(
+                    _safe_print(
                         f"{_now_stamp()} Failed to load model: {exc}",
-                        file=sys.stderr,
+                        stream=sys.stderr,
                     )
                     return BatchItemResult(
                         url=url,
@@ -325,9 +341,9 @@ def _process_single_video(
                     model=whisper_model,
                 )
             except TranscriptionError as exc:
-                print(
+                _safe_print(
                     f"{_now_stamp()} Transcription failed: {exc}",
-                    file=sys.stderr,
+                    stream=sys.stderr,
                 )
                 return BatchItemResult(
                     url=url,
@@ -376,10 +392,10 @@ def _process_single_video(
 
         if quiet:
             for path_str in saved_paths:
-                print(path_str)
+                _safe_print(path_str)
         elif not is_batch:
-            print()
-            print(
+            _safe_print()
+            _safe_print(
                 build_summary_card(
                     metadata=metadata,
                     result=result,
@@ -409,16 +425,16 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     try:
         output_formats = parse_output_formats(args.format)
     except ValueError as exc:
-        print(f"Format error: {exc}", file=sys.stderr)
+        _safe_print(f"Format error: {exc}", stream=sys.stderr)
         return 2
 
     raw_urls: list[str] = list(args.urls or [])
     if args.batch_file is not None:
         batch_path: Path = args.batch_file
         if not batch_path.exists():
-            print(
+            _safe_print(
                 f"Batch file not found: {batch_path}",
-                file=sys.stderr,
+                stream=sys.stderr,
             )
             return 2
         file_urls = parse_url_list(batch_path.read_text(encoding="utf-8"))
@@ -427,9 +443,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 raw_urls.append(u)
 
     if not raw_urls:
-        print(
+        _safe_print(
             "Error: provide at least one URL or use --batch-file.",
-            file=sys.stderr,
+            stream=sys.stderr,
         )
         return 2
 
@@ -447,9 +463,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 expand_playlist=not bool(args.no_playlist),
             )
         except AudioDownloadError as exc:
-            print(
+            _safe_print(
                 f"{_now_stamp()} Failed to expand playlist '{raw_url}': {exc}",
-                file=sys.stderr,
+                stream=sys.stderr,
             )
             return 1
         if len(resolved) > 1:
@@ -472,29 +488,42 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     for idx, video_url in enumerate(expanded_urls, start=1):
         if is_batch and not quiet:
-            print()
+            _safe_print()
             _log_step(
                 f"=== Processing video {idx}/{len(expanded_urls)}: {video_url} ===",
                 quiet=quiet,
             )
-        item_res = _process_single_video(
-            url=video_url,
-            args=args,
-            output_formats=output_formats,
-            output_dir=output_dir,
-            quiet=quiet,
-            show_progress=show_progress,
-            shared_model_holder=shared_model_holder,
-            is_batch=is_batch,
-            used_stems=used_stems,
-        )
+        item_start = time.perf_counter()
+        try:
+            item_res = _process_single_video(
+                url=video_url,
+                args=args,
+                output_formats=output_formats,
+                output_dir=output_dir,
+                quiet=quiet,
+                show_progress=show_progress,
+                shared_model_holder=shared_model_holder,
+                is_batch=is_batch,
+                used_stems=used_stems,
+            )
+        except Exception as exc:
+            _safe_print(
+                f"{_now_stamp()} Unexpected error processing '{video_url}': {exc}",
+                stream=sys.stderr,
+            )
+            item_res = BatchItemResult(
+                url=video_url,
+                success=False,
+                elapsed_seconds=time.perf_counter() - item_start,
+                error_message=str(exc),
+            )
         batch_results.append(item_res)
 
     total_batch_elapsed = time.perf_counter() - batch_start
 
     if is_batch and not quiet:
-        print()
-        print(build_batch_summary_card(batch_results, total_batch_elapsed))
+        _safe_print()
+        _safe_print(build_batch_summary_card(batch_results, total_batch_elapsed))
 
     any_failed = any(not item.success for item in batch_results)
     return 1 if any_failed else 0
